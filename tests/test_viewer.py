@@ -105,7 +105,8 @@ def test_model_view_draws_the_model_on_a_steady_background():
     rgb = viewer.render_scan(shown, None, codes, lost=False, depth_behind=False)
     assert (rgb[:, :18] == viewer.MODEL_DONE.astype(np.uint8)).all()  # full light (the shade is smoothed over 3 x 3:
     assert (rgb[:, 22:38] < rgb[:, :16]).all()  # edge-on: darker grey                    the bands' border mixes)
-    assert (rgb[:, 40:60, 2] < rgb[:, 40:60, 0]).all()  # thin: yellow
+    assert (rgb[:, 40:45, 2] < rgb[:, 40:45, 0]).all()  # thin next to finished surface: yellow
+    assert (rgb[:, 50:60] == viewer.MODEL_BG).all()  # thin further than THIN_NEAR_PX from it: not drawn (fragments)
     assert (rgb[:, 60:] == viewer.MODEL_MISSING).all()  # not scanned yet: orange
     blank = viewer.render_scan(shown, None, np.zeros_like(codes), lost=False, depth_behind=False)
     assert (blank == viewer.MODEL_BG).all()  # the depth itself is not drawn (no flicker where it comes and goes)
@@ -168,11 +169,56 @@ def test_depth_preview_paints_the_live_model_of_the_tracked_frame():
     finally:
         viewer.scan_view.update(mask=None, t=0.0, model=None, depth_behind=True)
     assert (shown[:200, :150] == viewer.MODEL_DONE).all()
-    assert (shown[:200, 210:390] == viewer.MODEL_THIN).all()
+    assert (shown[:200, 200:205] == viewer.MODEL_THIN).all()  # thin next to finished surface (further: fragments)
     assert (shown[:200, 410:590] == viewer.MODEL_MISSING).all()
     assert (shown[:200, 610:] == viewer.MODEL_BG).all()  # no model, no object: the steady background
     assert (behind[:200, 610:] == plain[:200, 610:] // viewer.DEPTH_BEHIND_DIV).all()  # the tracked frame's depth
     assert viewer.MODEL_LEGEND in stats["text"]
+
+
+def test_directions_guide_and_dark_parts_without_depth():
+    """The chart in the top-right corner: grey where done, dark where not seen, the scanner's own cell at the bottom;
+    dark object pixels without depth or model are found from the colour frame."""
+    import time
+    import types
+    from tribuutscan import cloud as cl
+
+    rgb = np.zeros((500, 800, 3), np.uint8)
+    views = np.zeros((3, cl.VIEW_SECTORS), int)
+    views[1, 0] = cl.VIEW_DONE  # the middle band, sector 0: done
+    viewer.draw_cover(rgb, {"views": views.ravel().tolist(), "here": [0, 1]})
+    r, m = viewer.COVER_R, viewer.COVER_MARGIN
+    cx, cy = 800 - m - r - 1, m + r
+    below = rgb[cy + r // 3 + 2, cx]  # middle band, straight down (inside the dot): the scanner's own sector, done
+    above = rgb[cy - r // 2 - 2, cx]  # middle band, opposite side: not seen
+    assert (below == (viewer.MODEL_DONE * 0.85).astype(np.uint8)).all() and (above == viewer.COVER_NONE).all()
+    assert (rgb[cy + int(1.5 / 3 * r), cx] == 255).all()  # the white dot: here, at the bottom of the middle band
+    assert not rgb[200:, :600].any()  # nothing drawn elsewhere
+
+    shown = np.zeros((50, 80), np.float32)
+    shown[10:40, 10:30] = 300.0  # the object's depth on the left part of its box
+    lab = np.zeros((50, 80), np.uint8)
+    lab[10:40, 10:30] = 2
+    yuyv = np.full((800, 1280, 2), 128, np.uint8)
+    yuyv[..., 0] = 200  # bright everywhere...
+    saved = dict(viewer.colour_view)
+    try:
+        viewer.colour_view.update(stream=types.SimpleNamespace(raw=None, cap=types.SimpleNamespace(width=1280, height=800)),
+                                  map=None, building=None)
+        assert viewer.dark_no_depth(shown, lab, np.zeros((25, 40), np.uint8), (1280, 800)) is None  # no colour yet
+        viewer.colour_view["stream"].raw = yuyv.tobytes()
+        assert viewer.dark_no_depth(shown, lab, np.zeros((25, 40), np.uint8), (1280, 800)) is None  # maps being made
+        end = time.monotonic() + 10
+        while viewer.colour_view["map"] is None and time.monotonic() < end:
+            time.sleep(0.05)
+        assert not viewer.dark_no_depth(shown, lab, np.zeros((25, 40), np.uint8), (1280, 800)).any()  # nothing dark
+        yuyv[..., 0] = 20  # ...then all dark
+        viewer.colour_view["stream"].raw = yuyv.tobytes()
+        dark = viewer.dark_no_depth(shown, lab, np.zeros((25, 40), np.uint8), (1280, 800))
+        assert dark[20, 32] and not dark[20, 20] and not dark[20, 70]  # beside the object, not on its depth, not far
+    finally:
+        viewer.colour_view.clear()
+        viewer.colour_view.update(saved)
 
 
 def test_status_box_says_what_runs_and_what_it_uses():

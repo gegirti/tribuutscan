@@ -991,3 +991,41 @@ def test_relock_is_off_once_the_scanner_looked_away():
     assert not s.step_due()
     s.start_piece(20)
     assert s.relock_due() and s.step_due()
+
+
+def test_view_cover_counts_directions_and_says_where_to_go():
+    """Scanner.view_cover on a known geometry: base z = 0 (z up, mm), the axis at the origin; cameras on a circle
+    looking at it. A camera at +x looking along -x has its right along +y, so a missing sector counterclockwise
+    (seen from above) is "to the right"."""
+    from types import SimpleNamespace
+
+    def camera_at(az_deg, el_deg, r=300.0):
+        a, e = np.radians(az_deg), np.radians(el_deg)
+        c = np.array([np.cos(a) * np.cos(e), np.sin(a) * np.cos(e), np.sin(e)]) * r
+        z = -c / np.linalg.norm(c)  # forward: at the axis
+        x = np.cross(z, [0, 0, 1.0])  # right: level
+        x /= np.linalg.norm(x)
+        y = np.cross(z, x)  # down
+        pose = np.eye(4)
+        pose[:3, :3] = np.stack([x, y, z], 1)
+        pose[:3, 3] = c / 1000  # metres
+        return pose
+
+    width = 360 / cl.VIEW_SECTORS
+    poses = [camera_at(width / 2, 45) for _ in range(cl.VIEW_DONE)]  # sector 0, middle band: done
+    stub = SimpleNamespace(scene=SimpleNamespace(plane=(np.array([0, 0, 1.0]), 0.0), axis=np.zeros(3)),
+                           poses=list(enumerate(poses)), pose=poses[-1], view_ref=None)
+    # the right-hand side of x points along +y at az 15: counterclockwise
+    cover = cl.Scanner.view_cover(stub)
+    v = np.array(cover["views"]).reshape(3, -1)
+    assert v[1, 0] == cl.VIEW_DONE and v.sum() == cl.VIEW_DONE and cover["here"] == [0, 1]
+    assert "round to the" in cover["next"]
+    stub.poses += [(9, camera_at(width / 2 - width, 45))] * cl.VIEW_DONE  # sector 11 (clockwise) done too
+    cover = cl.Scanner.view_cover(stub)
+    assert cover["next"] == "go round to the right"  # the nearest gap is sector 1, counterclockwise: right
+    stub.poses = [(i, camera_at(width / 2 + k * width, el)) for i, (k, el) in
+                  enumerate((k, el) for k in range(cl.VIEW_SECTORS) for el in (15, 45) for _ in range(cl.VIEW_DONE))]
+    cover = cl.Scanner.view_cover(stub)
+    assert cover["sides_done"] == 2 * cl.VIEW_SECTORS and "turn the part over" in cover["next"]
+    stub.scene.plane = None
+    assert cl.Scanner.view_cover(stub) == {}

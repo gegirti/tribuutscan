@@ -129,6 +129,13 @@ MODEL_EVERY = 5  # the CPU tracker's model: its levels are rebuilt after this ma
 LABEL_STEP = 8  # per-frame labels (and the viewer's object mask) at 1/8 of the frame size (160 x 100)
 BIAS = 1 << 20  # voxel coordinates are packed into one int64 key, 21 bits each
 FLIP = np.diag([1.0, -1.0, -1.0])  # camera (y down, z forward) -> y up, z toward scanner
+# The directions the object has been seen from (Scanner.view_cover, the viewer's directions guide): the merged
+# frames' camera positions around the object's axis, in VIEW_SECTORS sectors round it and three bands of height
+# above its base (low up to VIEW_BANDS[0] degrees, middle, high above VIEW_BANDS[1]); a cell is done after
+# VIEW_DONE merged frames. Sector 0 is centred where the scan first saw the object from. The sides count as done
+# (the underside is then all that is left: turn the part over) with VIEW_SIDES_DONE of the low and middle cells.
+VIEW_SECTORS, VIEW_BANDS, VIEW_DONE = 12, (30.0, 60.0), 3
+VIEW_SIDES_DONE = 20
 
 
 def pack(cells):
@@ -1291,6 +1298,66 @@ class Scanner:
                                      xyz.mean(0) @ to_world[:3, :3].T + to_world[:3, 3], self.gpu_base(),
                                      self.marker_sigma)
         return np.linalg.inv(self.pose) @ found, info
+
+    def view_cover(self):
+        """Which directions the object has been seen from ({} without a base or axis): "views", merged frames per
+        cell (VIEW_SECTORS per band, low band first), "here" (sector, band) of the current pose, "next": what the
+        viewer's bar says to do next (None when nothing is missing), "sides_done"."""
+        sc = self.scene
+        if sc.plane is None or sc.axis is None or not self.poses or self.pose is None:
+            return {}
+        n, c = sc.plane
+        n = np.asarray(n, np.float64)
+        foot = np.asarray(sc.axis, np.float64)
+        foot = foot - (foot @ n + c) * n  # the axis's foot on the base
+        centres = np.array([p[:3, 3] for _, p in self.poses]) * 1000
+        if getattr(self, "view_ref", None) is None or abs(self.view_ref @ n) > 0.1:
+            first = centres[0] - foot
+            first -= (first @ n) * n
+            self.view_ref = first / max(np.linalg.norm(first), 1e-9)
+        a = self.view_ref
+        b = np.cross(n, a)
+
+        def cell(x):
+            v = np.atleast_2d(x) - foot
+            up = v @ n
+            flat = v - np.outer(up, n)
+            az = (np.degrees(np.arctan2(flat @ b, flat @ a)) + 180 / VIEW_SECTORS) % 360  # (sector 0 centred on it)
+            el = np.degrees(np.arctan2(up, np.linalg.norm(flat, axis=1)))
+            sector = (az // (360 / VIEW_SECTORS)).astype(int) % VIEW_SECTORS
+            band = np.searchsorted(VIEW_BANDS, el)
+            return sector, band, az
+
+        sector, band, _ = cell(centres)
+        counts = np.zeros((3, VIEW_SECTORS), int)
+        np.add.at(counts, (band, sector), 1)
+        here_c = self.pose[:3, 3] * 1000
+        hs, hb, haz = cell(here_c)
+        hs, hb, haz = int(hs[0]), int(hb[0]), float(haz[0])
+        done = counts >= VIEW_DONE
+        sides_done = int(done[:2].sum())
+        nxt = None
+        if sides_done >= VIEW_SIDES_DONE:
+            nxt = "sides done: the underside can't be seen from here, turn the part over and scan it again"
+        else:
+            order = [hb] + [b_ for b_ in (1, 0, 2) if b_ != hb]  # this band first, then the middle, low, high
+            for b_ in order:
+                gaps = np.nonzero(~done[b_])[0]
+                if not len(gaps):
+                    continue
+                width = 360 / VIEW_SECTORS
+                d = ((gaps + 0.5) * width - haz + 180) % 360 - 180  # signed turn to each gap (counterclockwise +)
+                k = int(np.argmin(np.abs(d)))
+                parts = []
+                if abs(d[k]) > width / 2:
+                    tangent = np.cross(n, here_c - foot)  # counterclockwise round the axis
+                    right = self.pose[:3, 0]
+                    parts.append("go round to the " + ("right" if (d[k] > 0) == (tangent @ right > 0) else "left"))
+                if b_ != hb:
+                    parts.append("higher (more from above)" if b_ > hb else "lower (more from the side)")
+                nxt = " and ".join(parts) if parts else "keep going here: this side needs more views"
+                break
+        return {"views": counts.ravel().tolist(), "here": [hs, hb], "next": nxt, "sides_done": sides_done}
 
     def gpu_base(self):
         """The kept base for the GPU (n, c: the model is what lies OBJECT_ABOVE_MM above it), or None."""

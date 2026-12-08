@@ -1511,3 +1511,18 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
     of the cone side) that could not be joined: "fits in more than one place", the square, round speaker matching in
     four orientations. 334 of 923 frames left out: the case S4's free-space test is for. The bar warns only of the
     near edge, not the far one.
+- S2, WHAT IS MISSING (2026-12-08).
+  - The directions guide (`Scanner.view_cover`, the viewer's chart and "Next:" bar). Replayed on the 17:07 speaker
+    scan: 4 of 12 sectors seen (11, 0, 1, 2: ~120 degrees of the circle) and no low view, which is why its far
+    corners were never scanned. A unit test pins the words: a camera at +x looking at the axis has its right along +y,
+    counterclockwise seen from above. Sector 0 is centred on the first view (with it on a border, the first advice
+    was "keep going here" beside an empty neighbour).
+  - Thin surface floated: in the replayed model views, blobs of thin surface hung in the air beside the speaker
+    (several preview pixels each, so a 3 x 3 test alone changed little); drawn now only near finished surface.
+  - Hatching dark parts without depth: the colour pixel map at one distance took 390 ms (a hitch per cm of distance
+    change); two maps built off the drawing thread and interpolated in 1/z are within 0.5 px from 20 to 33 cm, 3 px
+    at 16 cm. Per frame 4.6 ms; render_scan 12.7 ms at 800 x 500.
+  - Far edge: the 18:30 scan was lost with the speaker at 30-33 cm; the bar now warns while scanning when the object's
+    median depth is within 3 cm of the far end.
+  - Not done: outlining the model's open edges (orange, the frame's object where the model has none, shows the same
+    thing where it matters).

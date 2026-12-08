@@ -183,7 +183,9 @@ found_markers = {"on": True, "list": [], "stamp": 0.0, "hz": MARKER_HZ}  # list 
 # centre (the first frame's object is what the centre hits) and has a red frame while tracking is lost; it shows
 # the frame the worker tracked, so model and depth agree.
 scan_view = {"mask": None, "t": 0.0, "keep_base": False, "lost": False, "model": None,  # model: (codes, depth raw)
-             "depth_behind": True}  # the View panel's "Depth behind the model"
+             "depth_behind": True,  # the View panel's "Depth behind the model"
+             "cover": None}  # cloud.Scanner.view_cover of the last frame (the directions guide)
+colour_view = {"stream": None, "map": None}  # the colour Stream (hatching dark parts), its pixel map at one distance
 # Outside a scan the depth preview holds each pixel's last depth for a moment (display only: scans take the
 # real frames). On some surfaces the scanner drops whole regions from one frame to the next (2026-11-05, the
 # test block on the white platform, scanner still: 2-6% of the centre per frame, 10% over 30 frames, none of
@@ -230,6 +232,24 @@ MODEL_LEGEND = "   model: grey done, yellow needs more views, orange not scanned
 # shows only as orange (its object where the model has nothing yet), and not while tracking is lost: then the model
 # is dimmed where it was last seen, and the moving view is not laid over it. The frame's depth is drawn dimmed behind
 # the model ("Depth behind the model", View panel, on by default; off: a plain background).
+# What is missing (S2, 2026-12-08). The directions guide: a chart in the depth preview's top-right corner of the
+# directions the object has been seen from (cloud.Scanner.view_cover: 12 sectors round it, low / middle / high bands,
+# rim to centre), the scanner's own direction always at the bottom, so a gap to the chart's right is to its right;
+# grey done, yellow started, dark not seen. The bar names the next direction. The 17:07 speaker scan, replayed: 4 of
+# 12 sectors seen, none of them low, which is why its far corners were never scanned. Dark parts of the object that
+# give no depth (DARK_LUM in the colour image, inside the object's box, no depth, no model) are hatched, so a black
+# part shows as "no depth here" instead of background.
+# Thin surface (seen too few times) is drawn only where THIN_NEIGHBOURS of its 3 x 3 pixels are model: alone it is
+# mostly flying pixels and noise in the tracking volume, and showed as yellow specks floating round the object.
+THIN_NEIGHBOURS = 6
+# Bigger fragments floated too (the 17:07 speaker scan replayed: blobs of thin surface in the air beside the part),
+# so once finished surface is THIN_NEAR_MIN of the model, thin surface is drawn only within THIN_NEAR_PX preview
+# pixels of it: where the model really grows.
+THIN_NEAR_PX, THIN_NEAR_MIN = 6, 0.2
+COVER_R, COVER_MARGIN = 46, 10
+COVER_NONE = np.array([62, 64, 72], np.uint8)
+DARK_LUM, HATCH_RGB, HATCH_GROW = 60, np.array([170, 90, 220], np.uint8), 0.15
+COLOUR_MAP_MM = (200.0, 300.0)  # dark_no_depth's two colour maps (in between and beyond: interpolated in 1/z)
 MODEL_BG = np.array([26, 27, 31], np.uint8)
 DEPTH_BEHIND_DIV = 3  # the depth behind the model: depth colours divided by this
 LOST_MODEL_SHADE = 0.5
@@ -303,6 +323,15 @@ def render_depth(cap, buf, width=DEPTH_W):
     if model is not None:  # the GPU tracker's model view
         rgb = render_scan(shown, lab, model, scan_view["lost"], scan_view["keep_base"], scan_view["depth_behind"])
         stats["text"] += MODEL_LEGEND
+        if lab is not None and not scan_view["lost"]:
+            dark = dark_no_depth(shown, lab, model, (cap.width, cap.height))
+            if dark is not None and dark.any():
+                yy, xx = np.nonzero(dark)
+                stripe = ((yy + xx) % 6) < 2
+                rgb[yy[stripe], xx[stripe]] = HATCH_RGB
+                stats["text"] += ", hatched: dark, no depth"
+        if scan_view["cover"]:
+            draw_cover(rgb, scan_view["cover"])
     else:
         rgb = depth_to_rgb(shown)
         if held is not None:
@@ -311,6 +340,10 @@ def render_depth(cap, buf, width=DEPTH_W):
             rgb[lab == 0] //= 4
             base = lab == 1
             rgb[base] = rgb[base] // 2 + BASE_TINT if scan_view["keep_base"] else rgb[base] // 4
+    if lab is not None:  # the object's distance (far_hint)
+        obj = (lab == 2) & (shown > 0)
+        if obj.sum() > 200:
+            stats["object_cm"] = float(np.median(pointcloud.depth_to_mm(shown[obj]))) / 10
     piece = None if scanning else fresh_aim()
     if piece is not None:  # the aim: the piece a scan would start on, outlined; the rest dimmed
         mask = piece_mask(piece["pix"], rgb.shape[:2], (cap.height, cap.width), grow_px=2)
@@ -327,6 +360,101 @@ def render_depth(cap, buf, width=DEPTH_W):
             b = LOST_PX
             rgb[:b], rgb[-b:], rgb[:, :b], rgb[:, -b:] = LOST_RGB, LOST_RGB, LOST_RGB, LOST_RGB
     return ppm(rgb), stats
+
+
+def cover_geometry(r=COVER_R):
+    """Per pixel of the chart's (2r+1)^2 square: its band (0 low at the rim .. 2 high at the centre, -1 outside),
+    its angle counterclockwise from the bottom (degrees, y down as in images) and its radius in pixels."""
+    y, x = np.mgrid[-r:r + 1, -r:r + 1].astype(np.float64)
+    rad = np.hypot(x, y)
+    band = np.where(rad > r, -1, np.where(rad > 2 * r / 3, 0, np.where(rad > r / 3, 1, 2)))
+    return band, np.degrees(np.arctan2(x, y)) % 360, rad
+
+
+def draw_cover(rgb, cover, r=COVER_R, margin=COVER_MARGIN):
+    """The directions guide (COVER_R ...) into a preview's top-right corner: cells by merged frames (grey done,
+    yellow started, dark none), thin lines between them, a white dot where the scanner is (always at the bottom)."""
+    from .cloud import VIEW_DONE, VIEW_SECTORS
+    views, here = cover.get("views"), cover.get("here")
+    h, w = rgb.shape[:2]
+    if not views or here is None or h < 2 * (r + margin) or w < 2 * (r + margin):
+        return
+    counts = np.asarray(views).reshape(3, VIEW_SECTORS)
+    band, phi, rad = cover_geometry(r)
+    width = 360 / VIEW_SECTORS
+    sector = (int(here[0]) + np.floor((phi + width / 2) / width).astype(int)) % VIEW_SECTORS
+    inside = band >= 0
+    n = counts[np.clip(band, 0, 2), sector]
+    colour = np.where((n >= VIEW_DONE)[..., None], MODEL_DONE * 0.85,
+                      np.where((n > 0)[..., None], MODEL_THIN * 0.85, COVER_NONE)).astype(np.uint8)
+    into = (phi + width / 2) % width
+    to_edge = np.minimum(into, width - into)  # degrees to the nearest sector border
+    lines = inside & ((np.radians(to_edge) * rad < 0.7) | (np.abs(rad * 3 / r - np.round(rad * 3 / r)) * r / 3 < 0.7))
+    box = rgb[margin:margin + 2 * r + 1, w - margin - 2 * r - 1:w - margin]
+    box[inside] = colour[inside]
+    box[lines] = MODEL_BG
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    dot_y = (2.5 - int(here[1])) / 3 * r  # the middle of the scanner's own band, at the bottom
+    box[np.hypot(xx, yy - dot_y) <= 4] = 255
+
+
+def dark_no_depth(shown, lab, codes, depth_size):
+    """Preview pixels of the object that are dark in colour and have no depth and no model (DARK_LUM ...): the
+    object's box from its labels, grown by HATCH_GROW; None without a colour frame or an object, or while its maps
+    are built. The colour pixel of each preview pixel is taken at the object's distance, between maps made at
+    COLOUR_MAP_MM (build_colour_maps). depth_size: (width, height) of the depth image the preview was sampled from."""
+    stream = colour_view["stream"]
+    raw = None if stream is None else stream.raw
+    obj = (lab == 2) & (shown > 0) if lab is not None else None
+    if raw is None or obj is None or obj.sum() < 50:
+        return None
+    cw, ch = stream.cap.width, stream.cap.height
+    h, w = shown.shape
+    key = (h, w, cw, ch, depth_size, calib.CAMERA.mode, calib.CAMERA.source)
+    maps = colour_view["map"]
+    if maps is None or maps[0] != key:
+        if colour_view.get("building") != key:  # (390 ms a map: built off the drawing thread, no hatch meanwhile)
+            colour_view["building"] = key
+            threading.Thread(target=build_colour_maps, args=(key,), daemon=True).start()
+        return None
+    _, (z1, x1, y1), (z2, x2, y2) = maps
+    z = float(np.median(pointcloud.depth_to_mm(shown[obj])))
+    f = (1 / z - 1 / z1) / (1 / z2 - 1 / z1)  # parallax goes with 1/z
+    cx = np.clip(np.round(x1 + (x2 - x1) * f).astype(int), 0, cw - 1)
+    cy = np.clip(np.round(y1 + (y2 - y1) * f).astype(int), 0, ch - 1)
+    luma = np.frombuffer(raw, np.uint8)[0::2]  # YUYV: every other byte is Y
+    if luma.size < cw * ch:
+        return None
+    luma = luma[:cw * ch].reshape(ch, cw)
+    ys, xs = np.nonzero(lab == 2)
+    gy, gx = int((ys.max() - ys.min()) * HATCH_GROW) + 2, int((xs.max() - xs.min()) * HATCH_GROW) + 2
+    box = np.zeros(shown.shape, bool)
+    box[max(ys.min() - gy, 0):ys.max() + gy + 1, max(xs.min() - gx, 0):xs.max() + gx + 1] = True
+    c = codes[np.ix_(preview_index(codes.shape[0], h), preview_index(codes.shape[1], w))]
+    return box & (shown == 0) & (c < 2) & (luma[cy, cx] < DARK_LUM)
+
+
+def build_colour_maps(key):
+    """colour_view["map"] for `key` (h, w, colour w, h, depth size, ...): each preview pixel's colour pixel at the two
+    distances COLOUR_MAP_MM."""
+    h, w, _, _, depth_size = key[:5]
+    uu, vv = np.meshgrid(preview_index(depth_size[0], w), preview_index(depth_size[1], h))
+    out = [key]
+    for z in COLOUR_MAP_MM:
+        cx, cy = calib.CAMERA.colour_px(uu, vv, z)
+        out.append((z, cx.astype(np.float32), cy.astype(np.float32)))
+    colour_view["map"] = tuple(out)
+
+
+def far_hint(stats):
+    """(text, colour) while scanning when the object is near the window's far end, else None."""
+    cm = stats.get("object_cm") if stats else None
+    if cm is None:
+        return None
+    near, far = pointcloud.window_cm()
+    if cm > far - 3:
+        return f"Object ~{cm:.0f} cm: near the far edge, its depth fades. Move closer ({near + 3:.0f}-{far - 4:.0f} cm)", EDGE
+    return None
 
 
 def fresh_aim():
@@ -486,6 +614,13 @@ def hold_depth(depth, now):
     return np.where(valid, depth, np.where(held, hv["depth"], 0)), held
 
 
+def box_sum(a, k):
+    """(2k+1) x (2k+1) sums of a 2-D array (edges padded with zeros), by summed-area table."""
+    p = np.pad(a, ((k + 1, k), (k + 1, k))).cumsum(0).cumsum(1)
+    n = 2 * k + 1
+    return p[n:, n:] - p[:-n, n:] - p[n:, :-n] + p[:-n, :-n]
+
+
 def box3(a):
     """3 x 3 sums of a 2-D array (edges padded with zeros)."""
     p = np.pad(a, 1)
@@ -506,6 +641,9 @@ def render_scan(shown, lab, codes, lost, keep_base=False, depth_behind=True):
     c = codes[np.ix_(preview_index(codes.shape[0], rgb.shape[0]), preview_index(codes.shape[1], rgb.shape[1]))]
     c = c.astype(np.float32)
     done, thin = c >= 128, (c >= 2) & (c < 128)
+    thin &= box3((done | thin).astype(np.float32)) >= THIN_NEIGHBOURS  # specks: noise, not surface
+    if done.sum() >= THIN_NEAR_MIN * max((done | thin).sum(), 1):  # (early in a scan everything is thin)
+        thin &= box_sum(done.astype(np.float32), THIN_NEAR_PX) > 0  # floating fragments away from finished surface
     model = done | thin
     light = 0.35 + 0.65 * np.where(done, (c - 128) / 127, (c - 2) / 125)
     light = np.where(model, box3(np.where(model, light, 0)) / np.maximum(box3(model.astype(np.float32)), 1), light)
@@ -642,6 +780,7 @@ class App:
         self.targets = {**self.nodes, "depth": cap if isinstance(cap, usbdepth.DepthCapture) else self.nodes["depth"]}
         self.streams = {"Colour": Stream(color, render_color), "IR (flipped)": Stream(ir, render_ir),
                         "Depth": Stream(cap, render_depth)}
+        colour_view["stream"] = self.streams["Colour"]  # (the model view hatches dark parts from its frames)
         self.color, self.ir, self.depth = self.streams.values()
         self.controls = {}  # label -> (node name, control id, info, scale); targets[node] is looked up at use
         self.synced, self.ir_read_at = {}, 0.0  # slider values set from the scanner's (not to be sent back); when
@@ -810,10 +949,14 @@ class App:
             if hint is None and aim_view["idle"] and time.monotonic() - aim_view["t"] <= AIM_FRESH_S:
                 hint = aim_hint(aim_view["piece"], self.ir.stats, self.imu.state() if self.imu else None,
                                 found_markers["on"])
+            cover = scan_view["cover"] if self.scan_state == "scanning" else None
+            if hint is None and cover and cover.get("next") and not scan_view["lost"]:
+                hint = ("Next: " + cover["next"], GOOD if cover["next"].startswith("keep going") else EDGE)
             if hint is None and self.depth.stats:
                 hint = distance_hint(self.depth.stats)
             if self.scan_state != "counting":
-                hint = too_close_hint(self.depth.stats) or hint
+                hint = too_close_hint(self.depth.stats) or (far_hint(self.depth.stats) if self.scan_state == "scanning"
+                                                            else None) or hint
             if hint is not None:
                 self.guide.configure(text=hint[0], fg=hint[1])
         retry_shown = self.retry.winfo_ismapped()
@@ -1520,7 +1663,7 @@ class App:
                 if self.scan_state == "scanning" and cue is not None:
                     live["done"].append(time.monotonic())  # (the Status box: frames back a second)
                     live["last"] = (merged, frames, points, tracking)
-                    scan_view.update(mask=view, t=time.monotonic(), lost=not tracking,
+                    scan_view.update(mask=view, t=time.monotonic(), lost=not tracking, cover=cue.get("cover") or None,
                                      model=None if model is None or raw is None else (model, raw))
                     held = ", ".join(([f"{cue['markers']} markers"] if cue.get("markers") else [])
                                      + (["features"] if cue.get("features") else [])) or "shape"

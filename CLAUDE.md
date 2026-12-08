@@ -365,7 +365,16 @@ Processes:
     also passed during slow moves, and on a plain background the model felt as if it floated and shook (the pose
     wobbles ~0.3 mm, 1-2 preview px, frame to frame at slow speeds). A steady model needs its own 3D view from a
     smoothed viewpoint (polish pass). The live 3D page shows cubes seen twice (`LIVE_MIN_SEEN` 2; at 1 it showed
-    the flying pixels the save drops).
+    the flying pixels the save drops). Thin surface is drawn only where 6 of its 3 x 3 pixels are model and, once
+    finished surface is 20% of the model, within 6 px of it (fragments floated in the air beside the part).
+    WHAT IS MISSING (S2, 2026-12-08): a directions chart in the preview's top-right corner
+    (`cloud.Scanner.view_cover`, sent with every frame in the cue, 0.5 ms: merged frames' camera positions round the
+    object's axis in 12 sectors x low/middle/high bands, done at 3; the scanner's own direction at the bottom), and the
+    bar's "Next: go round to the left / lower ..." (after 20 low and middle cells: turn the part over). Dark object
+    pixels with no depth and no model (colour luminance < 60, inside the object's box) are hatched violet; their
+    colour pixel comes from two maps at 20 / 30 cm built in a background thread (390 ms each), interpolated in 1/z
+    (within 0.5 px from 20 to 33 cm). While scanning the bar also warns of the far edge (object median within 3 cm
+    of it), as of the near one.
     A stream behind its camera skips previews but draws one at least every PREVIEW_STALE_S 0.5 s (2026-12-08: the
     colour preview stood still while its fps, frames read, showed 24; not reproduced, the likeliest cause).
   - Too close: when NEAR_EDGE_SHARE 0.5% of the depth preview is within ~5 mm of the window's near end (raw >= 960;

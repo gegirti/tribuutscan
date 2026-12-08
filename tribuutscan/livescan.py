@@ -269,7 +269,8 @@ def run(commands, replies, port=view3d.PORT):
             timing["feed"] += time.perf_counter() - t2
             timing["frames"] += 1
             replies.put(("frame_done", s.stats["merged"], s.stats["frames"], points, s.stats["tracking"],
-                         dict(s.cue, base=s.scene.plane is not None, turning=s.object_turns, piece=len(s.pieces)), view_mask(s.last_view),
+                         dict(s.cue, base=s.scene.plane is not None, turning=s.object_turns, piece=len(s.pieces),
+                              cover=s.view_cover()), view_mask(s.last_view),
                          s.view_codes, t_d))
         elif kind == "frame":
             replies.put(("frame_done", 0, 0, 0))
