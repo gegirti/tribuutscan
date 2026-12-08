@@ -1529,6 +1529,7 @@ class App:
         if live["proc"] is None:
             self.start_worker()  # (during the countdown it has the time to start)
         if self.countdown.get():
+            self.live["commands"].put(("prepare", calib.CAMERA.mode))  # the worker warms up meanwhile
             self.scan_state, self.count = "counting", {"until": time.monotonic() + COUNTDOWN_S, "from": continue_from}
             return
         self.begin_scan(continue_from)

@@ -81,6 +81,7 @@ class Tracker:
         far = camera.window_mm[1] + 20 if far_mm is None else far_mm
         self.engine = gpu_wgpu.Engine(layout, self.K, size, adapter, far, timestamps=False)  # wall clock below
         self.engine.set_camera(camera, self.pinhole.index)
+        self.size, self.made_for = tuple(size), (id(camera), tuple(camera.window_mm), far_mm)  # (a spare: cloud.warm)
         self.timing = {"source": 0.0, "raycast": 0.0, "icp": 0.0, "fuse": 0.0, "preview": 0.0}  # wall s, readbacks in
         self.frames, self.passes = 0, 0  # frames solved, ICP passes run
         self.rect = None  # the ray cast's pixels (source)

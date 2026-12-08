@@ -107,6 +107,7 @@ def test_stop_makes_the_mesh_after_optimise():
                         return rest
 
             reply("ready")
+            commands.put(("prepare", calib.CAMERA.mode))  # (the viewer's countdown: a warm GPU tracker, if any)
             commands.put(("start", "small", Path(tmp) / "scan", True, None, calib.CAMERA.mode, True))
             for bufs in fr.read_raw(rec):
                 commands.put(("frame", bufs["color"], None, bufs["depth"], bufs["bytesperline"], bufs["t"]))

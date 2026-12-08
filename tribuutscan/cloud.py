@@ -643,6 +643,18 @@ def blend(a, b, t):
     return out
 
 
+def warm(shape=None):
+    """What a live scan's first frame would otherwise wait for (1.9 s on 2026-12-08: the frame after it came 2 s
+    later, and tracking lost the object at once): the imports, the adapter, the camera's undistortion grid, and a
+    GPU tracker of the frame size `shape` (h, w) for Scanner.gpu_spare (None: no GPU, or no shape)."""
+    from . import fuse, gputrack  # noqa: F401 (Open3D and wgpu: 1 s the first time)
+    CAMERA.normalised(np.zeros(1, np.int64), np.zeros(1, np.int64))
+    adapter = gputrack.kind()
+    if adapter is None or shape is None:
+        return None
+    return gputrack.Tracker(CAMERA, tuple(shape[::-1]), np.zeros(3), adapter)
+
+
 def scene_margin():
     from .scene import REGION_MARGIN_MM
     return REGION_MARGIN_MM
@@ -724,6 +736,7 @@ class Scanner:
         # whose markers disagree are the flat-face slides; dropping the check took doubling 7% -> 26%.
         self.marker_sigma, self.marker_accept = 1.0, 2.0
         self.gpu, self.gpu_kind = None, None  # gputrack.Tracker (made on the first frame) and its adapter
+        self.gpu_spare = None  # a Tracker made beforehand (warm): the first frame takes it instead of making one
         if track_with == "gpu":
             from . import gpu, gputrack
             self.gpu_kind = gputrack.kind()
@@ -1409,13 +1422,24 @@ class Scanner:
         if self.gpu is None:
             from . import gputrack
             to_world = scene_transform(self.pose)
-            self.gpu = gputrack.Tracker(CAMERA, frame_shape(frame)[::-1],
-                                        xyz.mean(0) @ to_world[:3, :3].T + to_world[:3, 3], self.gpu_kind)
+            centre = xyz.mean(0) @ to_world[:3, :3].T + to_world[:3, 3]
+            spare, self.gpu_spare = self.gpu_spare, None
+            if spare is not None and spare.size == tuple(frame_shape(frame)[::-1]) \
+                    and spare.made_for == (id(CAMERA), tuple(CAMERA.window_mm), None):  # made in the countdown
+                self.gpu = spare
+                self.gpu.reset(centre)
+            else:
+                if spare is not None:
+                    spare.close()
+                self.gpu = gputrack.Tracker(CAMERA, frame_shape(frame)[::-1], centre, self.gpu_kind)
             self.log(f"tracking on the GPU: {self.gpu.engine.device_name}")
         self.gpu.source(frame, pix, self.seg_stride, float(np.percentile(xyz[:, 2], 2)) if len(xyz) else None)
 
     def close(self):
         """Give the GPU tracker's memory back (after the last frame; the cloud and everything saved stay)."""
+        if self.gpu_spare is not None:
+            self.gpu_spare.close()
+            self.gpu_spare = None
         if self.gpu is not None:
             self.stats["gpu_ms"] = self.gpu.report()
             self.gpu.close()

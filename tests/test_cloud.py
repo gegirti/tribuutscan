@@ -336,6 +336,32 @@ def test_without_a_base_the_source_follows_the_ball_when_the_centre_misses():
     assert scene.core(xyz, np.eye(4)) is None
 
 
+def test_a_warm_spare_tracker_is_taken_by_the_first_frame():
+    """cloud.warm (the viewer's countdown, the worker's "prepare") makes the GPU tracker beforehand; the scan's
+    first frame takes it instead of making one (1.9 s that the second frame waited for, every live scan of
+    2026-12-08). A spare made for another depth window is not taken."""
+    from tribuutscan import calib, frames as fr, gputrack
+    if gputrack.kind() is None:
+        return
+    spare = cl.warm((fr.H, fr.W))
+    assert spare is not None and spare.size == (fr.W, fr.H)
+    s = cl.Scanner("small", log=lambda m: None, track_with="gpu")
+    s.gpu_spare = spare
+    depth = np.zeros((fr.H, fr.W), np.float32)
+    depth[300:500, 500:800] = calib.CAMERA.raw_from_mm(260.0)
+    frame = {"depth": depth, "color": np.zeros((fr.H, fr.W, 3), np.uint8)}
+    s.feed(frame, 0)
+    assert s.gpu is spare and s.gpu_spare is None
+    s.close()
+    other = cl.warm((fr.H, fr.W))
+    other.made_for = (id(calib.CAMERA), (200.0, 700.0), None)  # (made before a range switch)
+    s = cl.Scanner("small", log=lambda m: None, track_with="gpu")
+    s.gpu_spare = other
+    s.feed(frame, 0)
+    assert s.gpu is not None and s.gpu is not other and s.gpu_spare is None  # (the odd one is closed)
+    s.close()
+
+
 def test_a_base_seen_late_is_found_and_the_region_fitted_on_tracking_s_piece():
     """A platform seen with depth only after VOTE_LIMIT frames (looking down at it), the middle of the view on
     something 50 mm above it: the base is still looked for (every VOTE_LATE_EVERY-th frame), stands_on takes

@@ -385,7 +385,8 @@ Processes:
     first scan frame does, outlined on depth and colour; a click picks a piece, followed by its 3D centre
     until Start hands its pixel to the scan (`Scanner(aim=...)`, noted as "aim" in the raw copy's
     info.json and session.json so replays take it). Start counts down 3 s (COUNTDOWN_S), the worker
-    starting meanwhile. A click while scanning goes to the worker as a pick (step 5 below).
+    starting meanwhile and warming up ("prepare": `cloud.warm`, a GPU tracker the first frame takes; without it the
+    second frame came ~2 s after the first). A click while scanning goes to the worker as a pick (step 5 below).
   - A range switch logs how long each step took; one still busy after SWITCH_STUCK_S 40 s is given up
     for a reconnect (one hung on 2026-11-05 after an IMU-off timeout, with no clue where).
   - While scanning, a `Feeder` thread (not the Tk tick) sends each new depth frame with its colour pair as
@@ -711,6 +712,9 @@ Needs the user and the scanner:
   identical).
 
 Known weaknesses (each measured, in docs/history.md):
+- No base known yet, an object apart from a layer it stands on (the speaker on the board, 2026-12-08 20:05): the
+  start ball's seeds take the layer, tracking follows it, new pieces start on it. Narrower seeds were tried and
+  dropped (cost speaker / devplatform / devaway half their frames).
 - Black surfaces and thin flanges (the speaker, 2026-12-08). Black (colour luminance < 40) gives depth on
   59% of its pixels a frame, grey and white 96-99% (close range, scanner's Auto IR; IR not recorded, so
   whether exposure helps is untested). The basket's square flange lies 0.5-5.6 mm above the platform (median

@@ -1526,3 +1526,27 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
     median depth is within 3 cm of the far end.
   - Not done: outlining the model's open edges (orange, the frame's object where the model has none, shows the same
     thing where it matters).
+- THE 20:05 SPEAKER SCAN, LOST AND NOT FOUND AGAIN (2026-12-08). The speaker on the ChArUco board on the white
+  platform, aimed by a click: 707 frames, 11 pieces, 10 left out, 7.4 fps (tracking 125 ms a frame).
+  - The start stall: in every live scan of the day the second frame came 1.7-2.0 s after the first. The worker got
+    "start" only when the countdown ended, then built the Scanner (0.86 s: Open3D and wgpu imports, the adapter
+    enumeration, 0.6 s every time) and, at frame 0, the GPU tracker (~1 s of cffi type parsing and the engine) and
+    the camera's undistortion grid (0.27 s). The scanner had moved meanwhile, and the 20:05 scan lost the object
+    at frame 2. Fixed: the viewer sends "prepare" when the countdown begins; the worker then runs `cloud.warm`
+    (imports, grid, a GPU tracker the first frame takes: `Scanner.gpu_spare`, reset at the object), and the adapter
+    list is looked up once a process. Replayed frame 0: 1027 -> 242 ms. Replays and evaluate don't use the spare
+    (unchanged). Not yet seen live.
+  - The object taken wrongly: frame 0 took the speaker alone (its black flange gives no depth, so it is an island
+    apart from the board). Frame 1's seeds, with no base known yet, are every point within the start ball (82 mm)
+    of the speaker's centre: a ring of the board too, and the piece grown from them was the whole board (fitness
+    0.15 against a model of the speaker). The new pieces then began where the lost frames saw "the object": the
+    board. Piece 3 tracked board + speaker well (frames 11-324) until low views made the board edge-on; pieces 4-11
+    each started without a base and fell into the same trap.
+  - TRIED AND DROPPED: seeds, while no base is known, only in or next to the 6 mm cells the last source filled
+    (patch in captures/patches/20261208-seeds-near-cells-and-warm.patch). The 20:05 replay: 11 pieces -> 2, 308 ->
+    676 frames tracked. All 17 datasets (captures/eval/20261208-202145-seeds GPU, -202147-seeds CPU, against the
+    11-12 tb2 runs and today's speaker runs): speaker GPU used 0.987 -> 0.496; CPU devplatform 0.998 -> 0.384,
+    devaway 0.976 -> 0.652 (a piece more); the rest equal or within a few frames. The ball's wide seeds are what
+    carries those scans through fast moves without a base; a narrow seed loses the object when the guess is off.
+    Open: a seed that is narrow only when the wide one grows a piece much larger than the model (fitness-guided),
+    or the base voted from the first frames when the object stands on a layer.

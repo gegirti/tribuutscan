@@ -195,6 +195,7 @@ def run(commands, replies, port=view3d.PORT):
         server = None
     replies.put(("ready", f"http://localhost:{port}/" if server else None))
     out_dir, keep_raw, recorder, capture = None, False, None, {}
+    spare = None  # a GPU tracker made in the countdown ("prepare"), for the next scan's first frame
     parent = multiprocessing.parent_process()
     timing = {"wait": 0.0, "raw": 0.0, "feed": 0.0, "frames": 0}  # per scan, logged at Stop
     reader = Reader(commands)
@@ -216,6 +217,14 @@ def run(commands, replies, port=view3d.PORT):
                 continue
         kind = cmd[0]
         timing["wait"] += time.perf_counter() - t_wait
+        if kind == "prepare":  # the viewer's countdown began: what the first frame would wait for, now
+            calib.use_mode(cmd[1])
+            if spare is None:
+                try:
+                    spare = cl.warm((fr.H, fr.W))
+                except Exception as e:  # (the scan then makes its own, as before)
+                    replies.put(("log", f"warm-up failed: {e}"))
+            continue
         if kind == "start":
             timing, decoded_at_start = {k: 0 for k in timing}, reader.decode_s
             _, preset, out_dir, keep_raw, continue_from, depth_mode, remove_base, *options = cmd
@@ -234,6 +243,8 @@ def run(commands, replies, port=view3d.PORT):
                     source.scanner = cl.Scanner(preset, log=log, remove_base=remove_base,
                                                 track_with=options.get("tracker", "gpu"), live_view=True,
                                                 merge_process=True, aim=capture.get("aim"))
+                if spare is not None and source.scanner.track_with == "gpu":
+                    source.scanner.gpu_spare, spare = spare, None
                 if capture:
                     source.scanner.stats["capture"] = capture  # (session.json takes every stats key)
                 source.scan_id += 1

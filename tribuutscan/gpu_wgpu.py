@@ -863,8 +863,15 @@ PREP = {"prep_blur": PREP_BLUR, "prep_clean": PREP_CLEAN, "prep_erode": PREP_ERO
 S = wgpu.BufferUsage
 
 
+_ADAPTERS = None
+
+
 def adapters():
-    """{"gpu": adapter, "cpu": adapter} for what this machine has (Vulkan, Metal or DX12 first)."""
+    """{"gpu": adapter, "cpu": adapter} for what this machine has (Vulkan, Metal or DX12 first). Looked up once a
+    process (0.6 s a time: every scan's start waited for it)."""
+    global _ADAPTERS
+    if _ADAPTERS is not None:
+        return _ADAPTERS
     out = {}
     for a in wgpu.gpu.enumerate_adapters_sync():
         info = a.info
@@ -873,6 +880,7 @@ def adapters():
         kind = "cpu" if info["adapter_type"] == "CPU" else "gpu"
         if kind not in out or (kind == "gpu" and info["adapter_type"] == "DiscreteGPU"):
             out[kind] = a
+    _ADAPTERS = out
     return out
 
 
