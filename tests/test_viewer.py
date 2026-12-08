@@ -102,16 +102,16 @@ def test_model_view_draws_the_model_on_a_steady_background():
     codes[:, 10:20] = 129  # model seen enough, edge-on
     codes[:, 20:30] = 60  # model seen too few times
     codes[:, 30:] = 1  # the frame's object, no model yet
-    rgb = viewer.render_scan(shown, None, codes, lost=False)
+    rgb = viewer.render_scan(shown, None, codes, lost=False, depth_behind=False)
     assert (rgb[:, :18] == viewer.MODEL_DONE.astype(np.uint8)).all()  # full light (the shade is smoothed over 3 x 3:
     assert (rgb[:, 22:38] < rgb[:, :16]).all()  # edge-on: darker grey                    the bands' border mixes)
     assert (rgb[:, 40:60, 2] < rgb[:, 40:60, 0]).all()  # thin: yellow
     assert (rgb[:, 60:] == viewer.MODEL_MISSING).all()  # not scanned yet: orange
-    blank = viewer.render_scan(shown, None, np.zeros_like(codes), lost=False)
+    blank = viewer.render_scan(shown, None, np.zeros_like(codes), lost=False, depth_behind=False)
     assert (blank == viewer.MODEL_BG).all()  # the depth itself is not drawn (no flicker where it comes and goes)
     behind = viewer.render_scan(shown, None, np.zeros_like(codes), lost=False, depth_behind=True)
     assert (behind[:, :40] != viewer.MODEL_BG).any() and (behind[:, 40:] == 0).all()  # faint depth, if asked
-    lost = viewer.render_scan(shown, None, codes, lost=True)
+    lost = viewer.render_scan(shown, None, codes, lost=True, depth_behind=False)
     assert (lost[:, :18] < rgb[:, :18]).all()  # dimmed where it was last seen
     assert (lost[:, 60:] == viewer.MODEL_BG).all()  # the frame's object is not laid over it
 
@@ -160,36 +160,19 @@ def test_depth_preview_paints_the_live_model_of_the_tracked_frame():
     codes[:, 320:480] = 1  # the object, not in the model yet
     mask = np.full((100, 160), 2, np.uint8)  # all object: nothing dimmed
     try:
-        viewer.scan_view.update(mask=mask, t=time.monotonic(), lost=False, model=(codes, tracked))
+        viewer.scan_view.update(mask=mask, t=time.monotonic(), lost=False, model=(codes, tracked), depth_behind=False)
         ppm, stats = viewer.render_depth(Cap, newest)
         shown = as_array(ppm)
         viewer.scan_view.update(depth_behind=True)
-        viewer.scan_view["memory"].clear()  # (not blended with the picture before: a test of one picture)
         behind = as_array(viewer.render_depth(Cap, newest)[0])
     finally:
-        viewer.scan_view.update(mask=None, t=0.0, model=None, depth_behind=False)
+        viewer.scan_view.update(mask=None, t=0.0, model=None, depth_behind=True)
     assert (shown[:200, :150] == viewer.MODEL_DONE).all()
     assert (shown[:200, 210:390] == viewer.MODEL_THIN).all()
     assert (shown[:200, 410:590] == viewer.MODEL_MISSING).all()
     assert (shown[:200, 610:] == viewer.MODEL_BG).all()  # no model, no object: the steady background
     assert (behind[:200, 610:] == plain[:200, 610:] // viewer.DEPTH_BEHIND_DIV).all()  # the tracked frame's depth
     assert viewer.MODEL_LEGEND in stats["text"]
-
-
-def test_model_view_blends_only_while_the_view_is_calm():
-    shown = np.zeros((50, 80), np.float32)
-    codes = np.zeros((25, 40), np.uint8)
-    codes[:, :20] = 255
-    memory = {}
-    first = viewer.render_scan(shown, None, codes, lost=False, memory=memory)
-    calm = codes.copy()
-    calm[0, 0] = 0  # one pixel changes: calm
-    second = viewer.render_scan(shown, None, calm, lost=False, memory=memory)
-    assert second[0, 0, 0] > viewer.MODEL_BG[0] + 20  # the pixel that went out fades, it doesn't vanish
-    moved = np.zeros_like(codes)
-    moved[:, 20:] = 255  # the model is somewhere else now: moving
-    third = viewer.render_scan(shown, None, moved, lost=False, memory=memory)
-    assert (third[:, :38] == viewer.MODEL_BG).all() and (third[:, 42:] == viewer.MODEL_DONE.astype(np.uint8)).all()  # no trail
 
 
 def test_status_box_says_what_runs_and_what_it_uses():

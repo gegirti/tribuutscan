@@ -1499,3 +1499,15 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
     also while lost) and the live page's once-seen cubes (3.0% of its points > 2 mm off the surface, 0.3% at 2).
   - Not done in S1: the 3D page's cloud replaced by a surface from the volume (marching cubes live would cost the
     GPU 0.5-1 s each time; left until the user has judged the new depth preview).
+  - The user's live check (18:30 scan): the model view "feels like the part is floating, vibrating", the colour
+    and IR previews not (they redraw at 5 Hz while scanning). The tracked pose wobbles 0.29 mm median (p90 0.85)
+    frame to frame at < 20 mm/s, 0.80 / 2.12 mm at 20-80 mm/s (the object point against its neighbours' midpoint;
+    1-2 / 2-5 preview pixels), and on a plain background nothing moved with the model; the calm blend also passed
+    during slow moves and mixed two positions. Dropped the blend; the depth is drawn behind the model by default
+    (colours / 3). A steady model needs a 3D view of its own from a smoothed viewpoint, as CrealityScan has: left
+    for the polish pass.
+  - The 18:30 scan itself: tracked until frame 569 (the speaker at the far edge of close range, 30-33 cm, its depth
+    a speck, while the scanner swung up to 12 deg / 64 mm a frame), then a second piece (frames 578-922, good views
+    of the cone side) that could not be joined: "fits in more than one place", the square, round speaker matching in
+    four orientations. 334 of 923 frames left out: the case S4's free-space test is for. The bar warns only of the
+    near edge, not the far one.

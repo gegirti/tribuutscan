@@ -183,8 +183,7 @@ found_markers = {"on": True, "list": [], "stamp": 0.0, "hz": MARKER_HZ}  # list 
 # centre (the first frame's object is what the centre hits) and has a red frame while tracking is lost; it shows
 # the frame the worker tracked, so model and depth agree.
 scan_view = {"mask": None, "t": 0.0, "keep_base": False, "lost": False, "model": None,  # model: (codes, depth raw)
-             "depth_behind": False,  # the View panel's "Depth behind the model"
-             "memory": {}}  # render_scan's last picture (the calm blend); cleared outside a scan
+             "depth_behind": True}  # the View panel's "Depth behind the model"
 # Outside a scan the depth preview holds each pixel's last depth for a moment (display only: scans take the
 # real frames). On some surfaces the scanner drops whole regions from one frame to the next (2026-11-05, the
 # test block on the white platform, scanner still: 2-6% of the centre per frame, 10% over 30 frames, none of
@@ -229,19 +228,19 @@ MODEL_LEGEND = "   model: grey done, yellow needs more views, orange not scanned
 # from the tracked pose on a steady background, not the raw frame. The raw depth flickers wherever a surface reads
 # only some of the time (black: 20-50% of its pixels a frame, 2026-12-08), the model does not. The frame itself
 # shows only as orange (its object where the model has nothing yet), and not while tracking is lost: then the model
-# is dimmed where it was last seen, and the moving view is not laid over it. "Depth behind the model" (View panel)
-# brings back a faint depth image for orientation.
+# is dimmed where it was last seen, and the moving view is not laid over it. The frame's depth is drawn dimmed behind
+# the model ("Depth behind the model", View panel, on by default; off: a plain background).
 MODEL_BG = np.array([26, 27, 31], np.uint8)
-DEPTH_BEHIND_DIV = 5  # the faint depth image: depth colours divided by this
+DEPTH_BEHIND_DIV = 3  # the depth behind the model: depth colours divided by this
 LOST_MODEL_SHADE = 0.5
 # What still flickered in the model view (the 14:54 speaker scan replayed, frame pairs the scanner moved < 0.3 deg
 # and 1 mm between): finished surface changing its shade by > 10% (1.2% of the view a frame: the ray cast's normals
 # and its 2 x 2 blocks), done <-> thin (0.6%), the model's edges (0.5%), the frame's object (0.3%). So the shade is
-# smoothed over 3 x 3 model pixels, and while the view is calm (CALM_AGREE of the model pixels kept their class)
-# the picture is blended with the last one (CALM_BLEND of it); while it moves nothing is blended (no trail).
-# Measured on that replay: mean change per pixel and frame (sum RGB) 9.4 with the old view (the frame, the
-# model painted over it), 5.6 / 5.1 with blends of 0.5 / 0.7; pixels jumping by > 60: 4.0% -> 2.4 / 2.1%.
-CALM_AGREE, CALM_BLEND = 0.9, 0.6
+# smoothed over 3 x 3 model pixels. A blend with the last picture while "calm" (90% of the model kept its class)
+# measured calmer (mean change per pixel 9.4 -> 5.4) but was dropped the same day: that test also passes while the
+# scanner moves slowly, so it mixed two positions, and on a plain background the model felt as if it floated and
+# shook (the user, 18:30 scan; the pose itself wobbles 0.3 mm median, p90 0.85 mm, ~1-2 preview pixels, at slow
+# speeds). The depth behind it is on by default since: the model moves with the scene it sits in.
 
 
 def find_markers_loop(color):
@@ -285,8 +284,6 @@ def render_depth(cap, buf, width=DEPTH_W):
         model, buf = model  # the frame the scan worker tracked: its model view and its depth agree
     d = decode_depth(buf, cap.width, cap.height, cap.bytesperline)
     shown, held = fit(d, width), None  # (colour-map only the shown pixels)
-    if not scanning:
-        scan_view["memory"].clear()
     if hold_view["on"] and not scanning:
         shown, held = hold_depth(shown, time.monotonic())
     h, w = shown.shape
@@ -304,8 +301,7 @@ def render_depth(cap, buf, width=DEPTH_W):
     if view is not None and scanning:
         lab = view[np.ix_(preview_index(view.shape[0], h), preview_index(view.shape[1], w))]
     if model is not None:  # the GPU tracker's model view
-        rgb = render_scan(shown, lab, model, scan_view["lost"], scan_view["keep_base"], scan_view["depth_behind"],
-                          scan_view["memory"])
+        rgb = render_scan(shown, lab, model, scan_view["lost"], scan_view["keep_base"], scan_view["depth_behind"])
         stats["text"] += MODEL_LEGEND
     else:
         rgb = depth_to_rgb(shown)
@@ -496,10 +492,9 @@ def box3(a):
     return sum(p[dy:dy + a.shape[0], dx:dx + a.shape[1]] for dy in range(3) for dx in range(3))
 
 
-def render_scan(shown, lab, codes, lost, keep_base=False, depth_behind=False, memory=None):
+def render_scan(shown, lab, codes, lost, keep_base=False, depth_behind=True):
     """The model view while scanning (MODEL_BG ...): rgb at the preview's size. shown: the preview-sized depth (raw),
-    lab: the frame's labels at that size (0 other, 1 base, 2 object) or None, codes: gpu.preview_codes; memory: a
-    dict kept between calls for the calm blend (CALM_AGREE), or None for none."""
+    lab: the frame's labels at that size (0 other, 1 base, 2 object) or None, codes: gpu.preview_codes."""
     if depth_behind:
         rgb = depth_to_rgb(shown) // DEPTH_BEHIND_DIV
     else:
@@ -520,14 +515,6 @@ def render_scan(shown, lab, codes, lost, keep_base=False, depth_behind=False, me
         rgb[c == 1] = MODEL_MISSING
     rgb[done] = (MODEL_DONE * light[done][:, None]).astype(np.uint8)
     rgb[thin] = (MODEL_THIN * light[thin][:, None]).astype(np.uint8)
-    if memory is not None:
-        cls = np.where(done, 3, np.where(thin, 2, np.where(c == 1, 1, 0))).astype(np.int8)
-        last, last_cls = memory.get("rgb"), memory.get("cls")
-        if last is not None and last.shape == rgb.shape and memory.get("lost") == lost:
-            either = (cls >= 2) | (last_cls >= 2)
-            if either.any() and (cls[either] == last_cls[either]).mean() >= CALM_AGREE:
-                rgb = (rgb * (1 - CALM_BLEND) + last * CALM_BLEND).astype(np.uint8)
-        memory.update(rgb=rgb, cls=cls, lost=lost)
     return rgb
 
 

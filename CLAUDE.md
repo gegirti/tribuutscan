@@ -360,10 +360,12 @@ Processes:
     While scanning with the GPU tracker the depth preview is the MODEL VIEW (`render_scan`, since 2026-12-08): the
     model as ray cast from the tracked pose (grey done, yellow thin) on a steady background, orange only for the
     frame's object where the model has nothing; while lost the model is dimmed where it was last seen and no frame is
-    laid over it. The shade is smoothed over 3 x 3 and the picture blended with the last (0.6) while 90% of the model
-    keeps its class. Replayed (14:54 speaker scan, calm frame pairs): mean change per pixel 9.4 -> ~5.4, pixels
-    jumping 4.0 -> ~2.2%. View › "Depth behind the model" adds a faint depth image. The live 3D page shows cubes
-    seen twice (`LIVE_MIN_SEEN` 2; at 1 it showed the flying pixels the save drops).
+    laid over it. The shade is smoothed over 3 x 3; the frame's depth is drawn dimmed behind the model (View ›
+    "Depth behind the model", on by default). A blend with the last picture was dropped the same day: its calm test
+    also passed during slow moves, and on a plain background the model felt as if it floated and shook (the pose
+    wobbles ~0.3 mm, 1-2 preview px, frame to frame at slow speeds). A steady model needs its own 3D view from a
+    smoothed viewpoint (polish pass). The live 3D page shows cubes seen twice (`LIVE_MIN_SEEN` 2; at 1 it showed
+    the flying pixels the save drops).
     A stream behind its camera skips previews but draws one at least every PREVIEW_STALE_S 0.5 s (2026-12-08: the
     colour preview stood still while its fps, frames read, showed 24; not reproduced, the likeliest cause).
   - Too close: when NEAR_EDGE_SHARE 0.5% of the depth preview is within ~5 mm of the window's near end (raw >= 960;
