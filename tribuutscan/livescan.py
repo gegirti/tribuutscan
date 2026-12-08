@@ -47,7 +47,9 @@ from . import view3d
 from .depth import LazyFrame, decode_strided
 
 PAYLOAD_EVERY_S = 0.5  # rebuild the page's cloud at most this often
-LIVE_MIN_SEEN = 1  # the page shows every cube while scanning; the saved cloud uses cloud.MIN_SEEN
+LIVE_MIN_SEEN = 2  # the page shows cubes seen twice while scanning; the saved cloud uses cloud.MIN_SEEN 3. At 1 the
+# page showed the flying pixels the save drops (2026-12-08 speaker, end of scan: 3.0% of 99k points over 2 mm off the
+# surface, 1.1% over 5 mm); at 2 0.3% and none, with 73% of the points
 VIEW_STEP = cl.LABEL_STEP  # the frame's object mask goes back to the viewer at 1/8 of its size (160 x 100)
 view_mask = cl.view_mask  # the same labels the scan keeps for fusing again
 
