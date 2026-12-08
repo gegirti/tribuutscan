@@ -68,6 +68,9 @@ DATASETS = {  # name: (path or glob under captures/, notes, scan mode)
                   "by hand: 7 clicks in the first 25 s, on the dark hand and on things beside it, then a look "
                   "away at the shelf and the wall (frames ~450-620) and back; live it ran at 10.8 fps in 9 pieces, one "
                   "of them on the shelf", "still"),
+    "speaker": ("20261208-134540-scan/*-rec", "a loudspeaker driver (2026-12-08), magnet up on the white platform, "
+                "hand-held round and over it at close range, 1241 frames; its black basket gives depth on ~59% of "
+                "its pixels, and its 4 mounting holes look like markers (white platform through black metal)", "still"),
 }
 GAPS = {  # name: (dataset, frames left out): a stretch skipped as if tracking had been lost while the scanner moved
     "markersgap": ("markers", range(250, 330)),

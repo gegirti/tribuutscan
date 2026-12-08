@@ -116,6 +116,17 @@ block, a long-range board calibration, 30 fps.
   setting (300-4500 all gave 2-6% per frame there: that scene's flicker is not exposure). So the
   viewer's Auto IR checkbox (on by default) leaves the IR node at 0 and the sliders show its values;
   moving an IR slider sets 2 (by hand). Applied again after a range switch or reconnect.
+- BLACK AND IR (2026-12-08, the speaker, scanner still, close range; captures/irsweep/, 36 exposure x gain
+  settings + the scanner's AE, every pixel of the object's area classed by colour). The projector's pulse
+  width (property 4) follows the IR exposure exactly, so a longer exposure is more projector light too.
+  Seen low from the side: black 20-23% per frame at every setting from 600 to 3000 (its IR 18x brighter),
+  AE 21.6%. From ~45 degrees above at 23 cm: AE chose 861/1000 (it meters the white platform): black 44.3%;
+  1500/1000 47.3% (light 92%, 1.1% clipped), 3000/1000 48.6% (light 89%, 10% clipped). Which black pixels
+  read changes frame to frame at any exposure: more frames fill it (47% over 720 frames vs 28% in 20).
+  CLIPPED IR GIVES WRONG DEPTH, not only none: at 6000/8000 the clipped light and grey surfaces read
+  7-9 mm nearer than under AE (4500/8000: 3-7 mm), so alternating a strong exposure between frames is
+  out. A new exposure takes effect on the 3rd frame. Rule for black parts: exposure up until ~1-2% of
+  the IR clips, gain 1000; the big gains are elsewhere (a matte coat, distance, angle, lifting the part).
 - One test with light boxes at about 25 cm in a dark room: depth stayed at about 72% valid from exposure
   800 to 3000. Clipping cost depth: gain 8000 gave 33% clipped pixels and only 47% valid. The
   projector lights the scene on its own. So the rule is to avoid IR clipping, not to make the image
@@ -127,6 +138,13 @@ block, a long-range board calibration, 30 fps.
   key labels, logos and glossy glints look the same. In IR they drown in the projector dot
   pattern. The live search in the viewer runs at half resolution, 5 Hz, and costs depth about
   19 -> 15 fps; there is a checkbox to turn it off.
+  HOLES look like markers (2026-12-08): a speaker basket's 4 mounting holes (white platform through
+  black metal) were found on every view and mapped as 15 wandering "markers" (2.1 mm spread). A hole's
+  dot reads 2.34 mm behind its ring's plane (median), a sticker's -0.46 mm. Refusing dots over 1.0 mm
+  behind was TRIED AND DROPPED: on the speaker the holes were also what held tracking in the low views
+  (GPU 1224 -> 1173 tracked, a second piece), and the CPU tracker lost hold on the dev scenes
+  (devplatform doubled 1.1 -> 24%, Optimise's correction at the object 0.8 -> 40.7 mm). Tape holes over,
+  or put real markers beside the part. Down-weighting them (~3 mm sigma, no Optimise loops) is untried.
 - USB interface 6 (HID, `/dev/hidraw*`, root only) names itself "CR-Scan FerretIMU": the ICM-40608
   IMU, not the control channel. `imu.py` reads it over usbfs (same udev rule; usbhid is unbound from
   interface 6 only and rebound after). It sends only while switched on over the command channel
@@ -338,6 +356,12 @@ Processes:
   - Previews at most 15 a second, the newest frame only, index-resampled (SIDE_W 400 / DEPTH_W 800).
     Outside a scan the depth preview holds each pixel's last depth 0.5 s while the IMU says still, 0.15 s
     while moving (`hold_depth`; display only): some surfaces lose whole regions from frame to frame.
+    A stream behind its camera skips previews but draws one at least every PREVIEW_STALE_S 0.5 s (2026-12-08: the
+    colour preview stood still while its fps, frames read, showed 24; not reproduced, the likeliest cause).
+  - Too close: when NEAR_EDGE_SHARE 0.5% of the depth preview is within ~5 mm of the window's near end (raw >= 960;
+    nearer has no depth, so the object goes blank while the platform reads), the bar under the depth preview says
+    so in every state but the countdown (2026-12-08 speaker: 19% of the frames of the scan held at 15-17 cm, none of
+    the one at ~22 cm; the centre-only check never caught it).
   - The aim (`aim_loop`, 5 Hz while idle, ~18 ms each): `cloud.isolate_mask` on every 4th pixel, as the
     first scan frame does, outlined on depth and colour; a click picks a piece, followed by its 3D centre
     until Start hands its pixel to the scan (`Scanner(aim=...)`, noted as "aim" in the raw copy's
@@ -534,7 +558,9 @@ Invariants:
 - **`evaluate.py`** runs a tracker over these datasets:
   - real: markers, hand, platform, platform2, devplatform (the dev scene, 2026-11-05), devaway (the dev
     scene, 2026-11-06: still 88 s, two look-aways, a 45 degree pass), devclicks (the dev scene, 2026-11-06
-    18:39: platform turned by hand, 7 clicks, a look-away; live 10.8 fps in 9 pieces, one on the shelf);
+    18:39: platform turned by hand, 7 clicks, a look-away; live 10.8 fps in 9 pieces, one on the shelf),
+    speaker (2026-12-08: a black loudspeaker driver on the white platform, close range, hand-held; its
+    mounting holes look like markers);
   - synthetic: synth, synth7, synthhard, synthfp, synthplate, synthturn;
   - gap variants: markersgap, handgap, synthturngap.
 
@@ -666,6 +692,13 @@ Needs the user and the scanner:
   identical).
 
 Known weaknesses (each measured, in docs/history.md):
+- Black surfaces and thin flanges (the speaker, 2026-12-08). Black (colour luminance < 40) gives depth on
+  59% of its pixels a frame, grey and white 96-99% (close range, scanner's Auto IR; IR not recorded, so
+  whether exposure helps is untested). The basket's square flange lies 0.5-5.6 mm above the platform (median
+  3.7), so the base cut at OBJECT_ABOVE_MM 3 takes about half of it; a lower floor brings back the platform.
+  The two corners on the far side never had depth in 3 merged frames (black at a grazing angle, the platform
+  behind beyond the close window): the scan path has to look at them. The output is round where the part is
+  square.
 - refind_shape can take a pose from a piece of ~170 points (devaway frame 1842, 178.7 degrees off). The GPU
   tracker takes it back when the next frame is lost (take_back); one that holds 2 frames stays.
 - A loss whose every frame is "other" never tries a recovery (devclicks under a stricter "other" rule: 540

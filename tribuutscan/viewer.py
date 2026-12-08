@@ -50,6 +50,9 @@ SIDE_W, DEPTH_W = 400, 800  # preview widths: colour and IR on the left, depth i
 GUIDE_WRAP = {False: DEPTH_W - 8, True: DEPTH_W - 140}  # the guide's wrap width (px), with Retry shown or not
 PREVIEW_FPS = 15  # previews redraw at most this often; every frame is still captured and paired
 SCAN_SIDE_FPS = 5  # the colour and IR previews while scanning (the depth preview, the live model, stays at 15)
+PREVIEW_STALE_S = 0.5  # a stream behind its camera skips previews to catch up, but draws one at least this often:
+# 2026-12-08 the colour preview stood still for good while its fps (the camera's rate, frames read) showed 24, a
+# reader starved so that the next frame was always waiting, so it never drew
 
 # (label, node, control id): what the Scanner panel's sliders drive.
 SLIDERS = [
@@ -136,8 +139,9 @@ class Stream(threading.Thread):
             n += 1  # the fps shown is the camera's rate, not the preview's
             if time.time() - t0 >= 1:
                 self.fps, n, t0 = n / (time.time() - t0), 0, time.time()
-            if self.cap.ready() or time.time() - rendered < 1 / self.preview_fps:
-                continue  # behind, or a preview is fresh enough: every frame still goes to `recent`
+            age = time.time() - rendered
+            if age < 1 / self.preview_fps or (self.cap.ready() and age < PREVIEW_STALE_S):
+                continue  # a preview is fresh enough, or behind (for a while): every frame still goes to `recent`
             rendered = time.time()
             self.latest, self.stats = self.render(self.cap, buf)
             self.version += 1
@@ -186,7 +190,14 @@ scan_view = {"mask": None, "t": 0.0, "keep_base": False, "lost": False, "model":
 # hold is longer while the IMU says the scanner is still, short while it moves (old depth would smear).
 HOLD_S = {"still": 0.5, "moving": 0.15, "no imu": 0.3}
 HELD_SHADE = 0.6
-hold_view = {"on": True, "s": HOLD_S["no imu"], "depth": None, "t": None, "mode": None}
+# Too close: what is nearer than the window's near end (close range: raw 1023 = 153 mm) has no depth at all, so an
+# object held too close goes blank while the platform around it still reads, and the centre check says nothing.
+# What does show is a rim of pixels at the very edge: NEAR_EDGE_RAW is within ~5 mm of it in close range (~9 mm in
+# long). 2026-12-08, the speaker scans: 0.5% of the view or more in 16% of the frames of the one held at 15-17 cm
+# (whose top went blank), in none of the one held at ~22 cm. The bar then says so, whatever else it would say.
+NEAR_EDGE_RAW = 960
+NEAR_EDGE_SHARE = 0.005
+hold_view ={"on": True, "s": HOLD_S["no imu"], "depth": None, "t": None, "mode": None}
 # The aim, before Start: a few times a second the idle viewer finds the piece a scan would start on, the way the
 # scan's first frame does (cloud.isolate_mask on every 4th depth pixel), outlines it on the depth and colour
 # previews and dims the rest. A click on either preview picks another piece; the aim then follows that piece (the
@@ -261,6 +272,7 @@ def render_depth(cap, buf, width=DEPTH_W):
                                                          f" now, {100 * (shown > 0).mean():.0f}% held"),
         "centre_valid": valid.size / centre.size,
         "centre_cm": float(pointcloud.depth_to_mm(np.median(valid))) / 10 if valid.size else None,
+        "near_edge": float((shown >= NEAR_EDGE_RAW).mean()),
     }
     rgb = depth_to_rgb(shown)
     if held is not None:
@@ -453,6 +465,16 @@ def mark_centre(rgb, arm=10, gap=4, at=None):
         rgb[cy - 1:cy + 1, a:b] = 255
     for a, b in ((cy - gap - arm, cy - gap), (cy + gap, cy + gap + arm)):
         rgb[a:b, cx - 1:cx + 1] = 255
+
+
+def too_close_hint(stats):
+    """(text, colour) when part of the view is at the near end of the window (NEAR_EDGE_SHARE), else None."""
+    if not stats or stats.get("near_edge", 0.0) < NEAR_EDGE_SHARE:
+        return None
+    near, far = pointcloud.window_cm()
+    limit = float(pointcloud.depth_to_mm(1023)) / 10
+    return (f"Too close: nearer than ~{limit:.0f} cm gives no depth (parts go blank). "
+            f"Move back to {near + 3:.0f}-{far - 4:.0f} cm", BAD)
 
 
 def distance_hint(stats):
@@ -729,6 +751,8 @@ class App:
                                 found_markers["on"])
             if hint is None and self.depth.stats:
                 hint = distance_hint(self.depth.stats)
+            if self.scan_state != "counting":
+                hint = too_close_hint(self.depth.stats) or hint
             if hint is not None:
                 self.guide.configure(text=hint[0], fg=hint[1])
         retry_shown = self.retry.winfo_ismapped()

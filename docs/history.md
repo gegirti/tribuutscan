@@ -1441,3 +1441,45 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
   pack_propagate (it had grid_propagate, so the bar shrank to its text), the message sits at the top-left, and
   the guide wraps at the full 792 px except while Retry shows (660 px): the longest aim hint (all its parts at
   once, 1494 px) needed 3 lines at 660, clipped half a line top and bottom; 2 at 792.
+- THE SPEAKER (2026-12-08). Two hand-held close-range scans of a black loudspeaker driver (magnet up, cone down on
+  the white platform), raw frames kept; the first is evaluate's "speaker".
+  - Live tracking was clean (1217 of 1241 tracked, one piece, single-frame losses), 14.1 fps (ICP 15.4 ms against
+    7.6 on 11-30). Optimise corrected 7.64 mm / 10.1 degrees at the object, 5 of its 6 loops from markers.
+  - HOLES AS MARKERS: the basket's 4 mounting holes (white platform through black metal) were found on every view and
+    mapped as 46 entries (15 groups of 3+ sightings, 2.1 mm spread). A GPU replay with Optimise doubled 5.75% of the
+    surface against 0.47% without, but the live scan's own result agreed with a no-Optimise replay (doubled 2.4 /
+    2.7%, meshes 0.25 mm median / 1.0 mm p90 apart): the harm varies with which loops are found. A hole's dot reads
+    2.34 mm behind its ring's plane (median, p10 0.31; 87% over 1.0 mm), real markers on the marker part -0.46 mm
+    (p99 1.13; 1.5% over 1.0). Refusing dots over HOLE_MM 1.0 in `markers.locate` kept real 98.3%, holes 32% (too
+    little dot depth to judge, or the ring reads the platform beyond the black flange). Needing depth on the dot as
+    well (shares 0.3-0.7) cost 11-15% of real markers; the ring's depth coverage does not tell them apart.
+    DROPPED after evaluate (all 17, `--optimise`, against tb2 / the check off; captures/eval/20261208-160228-hole-*,
+    -163220 / -165651-hole-before-*): the 10 datasets without markers identical; markers and markersgap a little
+    better (keyframe marker spread GPU 0.79 -> 0.71-0.72, CPU 0.79 -> 0.78 mm). But the holes were also holding
+    tracking in the speaker's low views (frames 960-1095): GPU 1224 -> 1173 tracked with a second piece (two replays;
+    the evaluate run 780), CPU 714 -> 197. And on the dev scenes it refused real ones: CPU devplatform doubled 1.1 ->
+    24.4%, Optimise's correction at the object 0.8 -> 40.7 mm; devclicks 4.2 -> 70.5 mm. For holes: tape them, or
+    put real markers beside the part; down-weighting suspected holes (~3 mm, kept out of Optimise's loops) untried.
+  - BLACK CORNERS: black (luminance < 40) had depth on 59% of its pixels a frame, grey and white 96-99%. The flange
+    lies 0.5-5.6 mm above the platform (median 3.7), so OBJECT_ABOVE_MM 3 cuts about half; a lower floor brings back
+    the platform. Where it has depth the flange is labelled object (91%). The two far corners never had depth in 3
+    merged frames (black at a grazing angle, the platform behind beyond the close window): the cloud and mesh are
+    round where the part is square. Fusing every tracked frame (`fusion --all`, 1211 frames in 20 s against 243 in
+    26 s: reading in order is faster) gave +23% surface, +26% flange, +52% corners. On the marker part (a current
+    replay) it cost accuracy and added nothing: p90 0.376 -> 0.62 mm against Creality's mesh, on the part 86.8 ->
+    81.5%, complete within 1 mm 65.0 -> 65.2%. The keyframe default stays.
+  - TOO CLOSE: the second scan was held at 15-17 cm half the time (nearest depth median 176 mm, p10 155; the
+    sensor's near end is raw 1023 = 153 mm), so even the grey magnet top went blank. The viewer's bar only read the
+    centre, which kept platform depth. NEAR_EDGE_SHARE: 0.5% of the view within ~5 mm of the near end, 19% of that
+    scan's frames, none of the first's.
+  - IR SWEEPS (scratchpad irsweep.py, captures/irsweep/; viewer closed, scanner still): the laser pulse width
+    (property 4) equals the IR exposure at every setting, AE or manual. Low at the side (the platform at a grazing
+    angle, no depth at any setting): black 20-23% a frame from exposure 600 to 3000 at gain 1000-4000, AE 21.6%;
+    gain 8000 with long exposures 10%. From ~45 degrees at 23 cm: AE chose 861/1000, black 44.3%; 1500/1000 47.3%
+    (noise 0.092 -> 0.076 mm, light 92% with 1.1% clipped); 3000/1000 48.6% (light 89%, 10% clipped). Clipped
+    surfaces read nearer: at 6000/8000 light and grey by 7-9 mm, the dark class by 1.9 mm, black by 0.13 mm, so
+    alternating exposures (whose best pair, 1500/1000 + 6000/8000, reached black 58% half the time) would fuse
+    wrong depth. A new exposure shows on the 3rd frame.
+  - The colour preview stood still while its fps read 24 (the user, during the session; no traceback, the
+    recordings' colour frames all fresh): a starved stream thread always finds the next frame waiting and skips
+    every preview. PREVIEW_STALE_S 0.5 draws one anyway; not reproduced.
