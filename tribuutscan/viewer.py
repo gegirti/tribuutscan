@@ -177,18 +177,24 @@ MESSAGES_KEPT = 300  # lines the Messages box keeps
 MARKER_HZ = 5  # marker search rate; one search takes ~0.1 s at half resolution
 SCAN_MARKER_HZ = 1  # ...while scanning: the worker finds markers in its own frames, this ring is display only
 found_markers = {"on": True, "list": [], "stamp": 0.0, "hz": MARKER_HZ}  # list in full-resolution pixels
-# While scanning, the worker says what each frame was (livescan.view_mask: 0 other, 1 base, 2 object):
-# the depth preview dims all but the object (the base is tinted while it is kept), marks its centre (the
-# first frame's object is what the centre hits) and has a red frame while tracking is lost. With the GPU
-# tracker it also sends the live model view of that frame (gpu.preview_codes), painted over the object
-# (paint_model); the preview then shows the frame the worker tracked, so model and depth agree.
-scan_view = {"mask": None, "t": 0.0, "keep_base": False, "lost": False, "model": None}  # model: (codes, depth raw)
+# While scanning, the worker says what each frame was (livescan.view_mask: 0 other, 1 base, 2 object), and with
+# the GPU tracker the live model view of that frame (gpu.preview_codes): the depth preview is then the model view
+# (render_scan), else the frame with all but its object dimmed (the base tinted while it is kept). It marks the
+# centre (the first frame's object is what the centre hits) and has a red frame while tracking is lost; it shows
+# the frame the worker tracked, so model and depth agree.
+scan_view = {"mask": None, "t": 0.0, "keep_base": False, "lost": False, "model": None,  # model: (codes, depth raw)
+             "depth_behind": False,  # the View panel's "Depth behind the model"
+             "memory": {}}  # render_scan's last picture (the calm blend); cleared outside a scan
 # Outside a scan the depth preview holds each pixel's last depth for a moment (display only: scans take the
 # real frames). On some surfaces the scanner drops whole regions from one frame to the next (2026-11-05, the
 # test block on the white platform, scanner still: 2-6% of the centre per frame, 10% over 30 frames, none of
-# it in 90% of them, at every IR exposure), and the raw preview flickers. Held pixels are drawn dimmer; the
-# hold is longer while the IMU says the scanner is still, short while it moves (old depth would smear).
-HOLD_S = {"still": 0.5, "moving": 0.15, "no imu": 0.3}
+# it in 90% of them, at every IR exposure), and the raw preview flickers. Held pixels are drawn dimmer. The hold
+# lasts HOLD_S while the view is still and is dropped at once while it moves (old depth would trail), the view
+# judged by the depth itself: the pixels this frame and the last both have moved by HOLD_STILL_MM or less (median,
+# every 4th pixel; at least HOLD_STILL_MIN of them). Until 2026-12-08 the IMU decided (0.5 s still, 0.15 s
+# moving), and a slow move it called still left trails.
+HOLD_S = 0.5
+HOLD_STILL_MM, HOLD_STILL_MIN = 1.5, 0.02
 HELD_SHADE = 0.6
 # Too close: what is nearer than the window's near end (close range: raw 1023 = 153 mm) has no depth at all, so an
 # object held too close goes blank while the platform around it still reads, and the centre check says nothing.
@@ -197,7 +203,7 @@ HELD_SHADE = 0.6
 # (whose top went blank), in none of the one held at ~22 cm. The bar then says so, whatever else it would say.
 NEAR_EDGE_RAW = 960
 NEAR_EDGE_SHARE = 0.005
-hold_view ={"on": True, "s": HOLD_S["no imu"], "depth": None, "t": None, "mode": None}
+hold_view = {"on": True, "depth": None, "t": None, "mode": None, "last": None, "still": False}
 # The aim, before Start: a few times a second the idle viewer finds the piece a scan would start on, the way the
 # scan's first frame does (cloud.isolate_mask on every 4th depth pixel), outlines it on the depth and colour
 # previews and dims the rest. A click on either preview picks another piece; the aim then follows that piece (the
@@ -219,6 +225,23 @@ LOST_RGB, LOST_PX = np.array([198, 40, 40], np.uint8), 8
 MODEL_DONE, MODEL_THIN = np.array([215, 222, 235]), np.array([240, 196, 60])  # seen often enough / too few times
 MODEL_MISSING = np.array([255, 96, 32])  # the object where the model has nothing yet
 MODEL_LEGEND = "   model: grey done, yellow needs more views, orange not scanned yet"
+# While scanning with the GPU tracker the depth preview is the model view (render_scan): the model as ray cast
+# from the tracked pose on a steady background, not the raw frame. The raw depth flickers wherever a surface reads
+# only some of the time (black: 20-50% of its pixels a frame, 2026-12-08), the model does not. The frame itself
+# shows only as orange (its object where the model has nothing yet), and not while tracking is lost: then the model
+# is dimmed where it was last seen, and the moving view is not laid over it. "Depth behind the model" (View panel)
+# brings back a faint depth image for orientation.
+MODEL_BG = np.array([26, 27, 31], np.uint8)
+DEPTH_BEHIND_DIV = 5  # the faint depth image: depth colours divided by this
+LOST_MODEL_SHADE = 0.5
+# What still flickered in the model view (the 14:54 speaker scan replayed, frame pairs the scanner moved < 0.3 deg
+# and 1 mm between): finished surface changing its shade by > 10% (1.2% of the view a frame: the ray cast's normals
+# and its 2 x 2 blocks), done <-> thin (0.6%), the model's edges (0.5%), the frame's object (0.3%). So the shade is
+# smoothed over 3 x 3 model pixels, and while the view is calm (CALM_AGREE of the model pixels kept their class)
+# the picture is blended with the last one (CALM_BLEND of it); while it moves nothing is blended (no trail).
+# Measured on that replay: mean change per pixel and frame (sum RGB) 9.4 with the old view (the frame, the
+# model painted over it), 5.6 / 5.1 with blends of 0.5 / 0.7; pixels jumping by > 60: 4.0% -> 2.4 / 2.1%.
+CALM_AGREE, CALM_BLEND = 0.9, 0.6
 
 
 def find_markers_loop(color):
@@ -262,6 +285,8 @@ def render_depth(cap, buf, width=DEPTH_W):
         model, buf = model  # the frame the scan worker tracked: its model view and its depth agree
     d = decode_depth(buf, cap.width, cap.height, cap.bytesperline)
     shown, held = fit(d, width), None  # (colour-map only the shown pixels)
+    if not scanning:
+        scan_view["memory"].clear()
     if hold_view["on"] and not scanning:
         shown, held = hold_depth(shown, time.monotonic())
     h, w = shown.shape
@@ -274,18 +299,22 @@ def render_depth(cap, buf, width=DEPTH_W):
         "centre_cm": float(pointcloud.depth_to_mm(np.median(valid))) / 10 if valid.size else None,
         "near_edge": float((shown >= NEAR_EDGE_RAW).mean()),
     }
-    rgb = depth_to_rgb(shown)
-    if held is not None:
-        rgb[held] = (rgb[held] * HELD_SHADE).astype(np.uint8)
     view = scan_view["mask"]
+    lab = None
     if view is not None and scanning:
-        lab = view[np.ix_(preview_index(view.shape[0], rgb.shape[0]), preview_index(view.shape[1], rgb.shape[1]))]
-        rgb[lab == 0] //= 4
-        base = lab == 1
-        rgb[base] = rgb[base] // 2 + BASE_TINT if scan_view["keep_base"] else rgb[base] // 4
-    if model is not None:
-        paint_model(rgb, model)
+        lab = view[np.ix_(preview_index(view.shape[0], h), preview_index(view.shape[1], w))]
+    if model is not None:  # the GPU tracker's model view
+        rgb = render_scan(shown, lab, model, scan_view["lost"], scan_view["keep_base"], scan_view["depth_behind"],
+                          scan_view["memory"])
         stats["text"] += MODEL_LEGEND
+    else:
+        rgb = depth_to_rgb(shown)
+        if held is not None:
+            rgb[held] = (rgb[held] * HELD_SHADE).astype(np.uint8)
+        if lab is not None:  # (the CPU tracker: no model view, the frame with all but its object dimmed)
+            rgb[lab == 0] //= 4
+            base = lab == 1
+            rgb[base] = rgb[base] // 2 + BASE_TINT if scan_view["keep_base"] else rgb[base] // 4
     piece = None if scanning else fresh_aim()
     if piece is not None:  # the aim: the piece a scan would start on, outlined; the rest dimmed
         mask = piece_mask(piece["pix"], rgb.shape[:2], (cap.height, cap.width), grow_px=2)
@@ -429,31 +458,77 @@ def aim_hint(piece, ir_stats, imu_state, markers_on):
     return ("Picked: " if piece["at"] is not None else "") + " | ".join(parts), worst
 
 
+def view_still(depth, last):
+    """Whether the view stood still since the last preview: the pixels both have (every 4th) moved HOLD_STILL_MM or
+    less (median), and there are at least HOLD_STILL_MIN of them."""
+    if last is None or last.shape != depth.shape:
+        return False
+    a, b = depth[::4, ::4], last[::4, ::4]
+    both = (a > 0) & (b > 0)
+    if both.mean() < HOLD_STILL_MIN:
+        return False
+    moved = np.abs(pointcloud.depth_to_mm(a[both]) - pointcloud.depth_to_mm(b[both]))
+    return float(np.median(moved)) <= HOLD_STILL_MM
+
+
 def hold_depth(depth, now):
-    """(depth to show, held mask) for one preview-sized depth image: each pixel keeps its last depth for
-    hold_view["s"] seconds after it had one (held: shown from an earlier frame, not this one). A change of
-    size or depth mode starts afresh (the raw values mean other distances)."""
+    """(depth to show, held mask) for one preview-sized depth image: while the view is still (view_still) each pixel
+    keeps its last depth for HOLD_S after it had one (held: shown from an earlier frame, not this one); while it
+    moves nothing is held and what was held is dropped. A change of size or depth mode starts afresh (the raw
+    values mean other distances)."""
     hv = hold_view
     if hv["depth"] is None or hv["depth"].shape != depth.shape or hv["mode"] != calib.CAMERA.mode:
-        hv.update(depth=np.zeros_like(depth), t=np.full(depth.shape, -np.inf), mode=calib.CAMERA.mode)
+        hv.update(depth=np.zeros_like(depth), t=np.full(depth.shape, -np.inf), mode=calib.CAMERA.mode, last=None)
+    hv["still"] = view_still(depth, hv["last"])
+    hv["last"] = depth.copy()
     valid = depth > 0
+    if not hv["still"]:
+        hv["t"][:] = -np.inf  # moving: what was held would trail
     hv["depth"][valid] = depth[valid]
     hv["t"][valid] = now
-    held = ~valid & (now - hv["t"] < hv["s"])
+    held = ~valid & (now - hv["t"] < HOLD_S)
     return np.where(valid, depth, np.where(held, hv["depth"], 0)), held
 
 
-def paint_model(rgb, codes):
-    """Paint the live model view (gpu.preview_codes) over a preview: model surface seen often enough grey,
-    too few times yellow, both shaded by how squarely they face the scanner; the frame's own object
-    where the model has nothing yet orange."""
-    lab = codes[np.ix_(preview_index(codes.shape[0], rgb.shape[0]), preview_index(codes.shape[1], rgb.shape[1]))]
-    lab = lab.astype(np.float32)
-    done, thin, missing = lab >= 128, (lab >= 2) & (lab < 128), lab == 1
-    light = 0.35 + 0.65 * np.where(done, (lab - 128) / 127, (lab - 2) / 125)
+def box3(a):
+    """3 x 3 sums of a 2-D array (edges padded with zeros)."""
+    p = np.pad(a, 1)
+    return sum(p[dy:dy + a.shape[0], dx:dx + a.shape[1]] for dy in range(3) for dx in range(3))
+
+
+def render_scan(shown, lab, codes, lost, keep_base=False, depth_behind=False, memory=None):
+    """The model view while scanning (MODEL_BG ...): rgb at the preview's size. shown: the preview-sized depth (raw),
+    lab: the frame's labels at that size (0 other, 1 base, 2 object) or None, codes: gpu.preview_codes; memory: a
+    dict kept between calls for the calm blend (CALM_AGREE), or None for none."""
+    if depth_behind:
+        rgb = depth_to_rgb(shown) // DEPTH_BEHIND_DIV
+    else:
+        rgb = np.empty(shown.shape + (3,), np.uint8)
+        rgb[:] = MODEL_BG
+    if lab is not None and keep_base:
+        base = lab == 1
+        rgb[base] = rgb[base] // 2 + BASE_TINT
+    c = codes[np.ix_(preview_index(codes.shape[0], rgb.shape[0]), preview_index(codes.shape[1], rgb.shape[1]))]
+    c = c.astype(np.float32)
+    done, thin = c >= 128, (c >= 2) & (c < 128)
+    model = done | thin
+    light = 0.35 + 0.65 * np.where(done, (c - 128) / 127, (c - 2) / 125)
+    light = np.where(model, box3(np.where(model, light, 0)) / np.maximum(box3(model.astype(np.float32)), 1), light)
+    if lost:
+        light *= LOST_MODEL_SHADE
+    else:  # (lost: the frame is not where the model is drawn, so its object is not shown against it)
+        rgb[c == 1] = MODEL_MISSING
     rgb[done] = (MODEL_DONE * light[done][:, None]).astype(np.uint8)
     rgb[thin] = (MODEL_THIN * light[thin][:, None]).astype(np.uint8)
-    rgb[missing] = (rgb[missing] * 0.3 + MODEL_MISSING * 0.7).astype(np.uint8)
+    if memory is not None:
+        cls = np.where(done, 3, np.where(thin, 2, np.where(c == 1, 1, 0))).astype(np.int8)
+        last, last_cls = memory.get("rgb"), memory.get("cls")
+        if last is not None and last.shape == rgb.shape and memory.get("lost") == lost:
+            either = (cls >= 2) | (last_cls >= 2)
+            if either.any() and (cls[either] == last_cls[either]).mean() >= CALM_AGREE:
+                rgb = (rgb * (1 - CALM_BLEND) + last * CALM_BLEND).astype(np.uint8)
+        memory.update(rgb=rgb, cls=cls, lost=lost)
+    return rgb
 
 
 def mark_centre(rgb, arm=10, gap=4, at=None):
@@ -604,6 +679,7 @@ class App:
         self.mesh_after = tk.BooleanVar(value=True)  # the mesh made after Stop (and Optimise)
         self.imu_wanted, self.find_markers = tk.BooleanVar(value=self.imu_want), tk.BooleanVar(value=True)
         self.hold_depth = tk.BooleanVar(value=hold_view["on"])  # the View panel's "Hold depth"
+        self.depth_behind = tk.BooleanVar(value=scan_view["depth_behind"])  # the View panel's "Depth behind the model"
         self.ir_auto_var = tk.BooleanVar(value=self.ir_auto)  # the Scanner panel's "Auto IR"
         self.countdown, self.count = tk.BooleanVar(value=True), None  # the Scan panel's "Countdown"; its end
         self.ticks, self.tick_at = collections.deque(maxlen=20000), None  # Tk tick intervals while scanning
@@ -731,8 +807,6 @@ class App:
         if self.ir_auto and not self.switching["busy"] and time.monotonic() - self.ir_read_at >= IR_FOLLOW_S:
             self.ir_read_at = time.monotonic()
             self.follow_ir()
-        st = self.imu.state() if self.imu is not None else None  # the depth preview's hold follows the IMU
-        hold_view["s"] = HOLD_S["no imu"] if st is None else HOLD_S["still" if st["still"] else "moving"]
         for name, s in self.streams.items():
             _, image, stats = self.views[name]
             if s.latest is not None and self.shown.get(name) != s.version:  # redraw only a changed preview
@@ -1165,6 +1239,9 @@ class App:
 
     def toggle_hold(self):
         hold_view["on"] = bool(self.hold_depth.get())
+
+    def toggle_depth_behind(self):
+        scan_view["depth_behind"] = bool(self.depth_behind.get())
 
     def toggle_markers(self):
         found_markers.update(on=self.find_markers.get())

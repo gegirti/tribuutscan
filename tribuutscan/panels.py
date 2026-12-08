@@ -171,3 +171,5 @@ class ViewPanel(Panel):
                        command=self.app.toggle_markers).pack(anchor="w")
         tk.Checkbutton(body, text="Hold depth (calmer preview, held parts dimmer)", variable=self.app.hold_depth,
                        command=self.app.toggle_hold).pack(anchor="w")
+        tk.Checkbutton(body, text="Depth behind the model (while scanning)", variable=self.app.depth_behind,
+                       command=self.app.toggle_depth_behind).pack(anchor="w")

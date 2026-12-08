@@ -1483,3 +1483,19 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
   - The colour preview stood still while its fps read 24 (the user, during the session; no traceback, the
     recordings' colour frames all fresh): a starved stream thread always finds the next frame waiting and skips
     every preview. PREVIEW_STALE_S 0.5 draws one anyway; not reproduced.
+- S1, A STEADY LIVE VIEW (2026-12-08, the approved scanning-experience plan, ~/.claude/plans/abundant-launching-
+  squirrel.md: S1 view, S2 coverage, S3 presets, S4 flip in one session, S5 symmetry fold, S6 colour carving). The
+  user found live scanning ugly and jumpy, ghosting, too dependent on the IMU.
+  - The depth preview while scanning was the raw frame with the model painted over it. Replayed with the live codes
+    (frame pairs the scanner moved < 0.3 deg / 1 mm between, so motion doesn't count): 3.7-4.1% of the pixels
+    jumped by > 60 (sum RGB) a frame, mean change 9.0-9.4. The model view alone: 2.6-3.5%. What still moved (the
+    14:54 scan): done surface's shade by > 10% (1.2% of the view a frame), done <-> thin (0.6%), the model's edges
+    (0.5%), the frame's object (0.3%). With the shade smoothed over 3 x 3 and the calm blend: 2.4% / 5.6 (blend
+    0.5), 2.1% / 5.1 (0.7); 0.6 kept.
+  - The idle hold: the IMU called a slow hand-held move "moving" more often than the depth does (still 12% of the
+    previews by turn rate < 2 deg/s, 38% by the depth), yet trails were the same, ~0.13% of the preview (held
+    depth > 5 mm from the current frame around it), and the depth-timed hold fills more dropouts (2.4 vs 1.5%).
+    The ghosting the user saw is better explained by the old scanning view (orange laid over the moving frame,
+    also while lost) and the live page's once-seen cubes (3.0% of its points > 2 mm off the surface, 0.3% at 2).
+  - Not done in S1: the 3D page's cloud replaced by a surface from the volume (marching cubes live would cost the
+    GPU 0.5-1 s each time; left until the user has judged the new depth preview).

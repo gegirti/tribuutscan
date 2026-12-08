@@ -354,8 +354,16 @@ Processes:
   - Streams: colour and IR over V4L2, depth over usbfs (14-bit) when the udev rule allows, else 10-bit
     V4L2. The streams are paired by kernel capture time.
   - Previews at most 15 a second, the newest frame only, index-resampled (SIDE_W 400 / DEPTH_W 800).
-    Outside a scan the depth preview holds each pixel's last depth 0.5 s while the IMU says still, 0.15 s
-    while moving (`hold_depth`; display only): some surfaces lose whole regions from frame to frame.
+    Outside a scan the depth preview holds each pixel's last depth 0.5 s while the view is still, judged from the
+    depth itself (`view_still`: median move <= 1.5 mm), and nothing while it moves (`hold_depth`; display only;
+    the IMU decided until 2026-12-08): some surfaces lose whole regions from frame to frame.
+    While scanning with the GPU tracker the depth preview is the MODEL VIEW (`render_scan`, since 2026-12-08): the
+    model as ray cast from the tracked pose (grey done, yellow thin) on a steady background, orange only for the
+    frame's object where the model has nothing; while lost the model is dimmed where it was last seen and no frame is
+    laid over it. The shade is smoothed over 3 x 3 and the picture blended with the last (0.6) while 90% of the model
+    keeps its class. Replayed (14:54 speaker scan, calm frame pairs): mean change per pixel 9.4 -> ~5.4, pixels
+    jumping 4.0 -> ~2.2%. View › "Depth behind the model" adds a faint depth image. The live 3D page shows cubes
+    seen twice (`LIVE_MIN_SEEN` 2; at 1 it showed the flying pixels the save drops).
     A stream behind its camera skips previews but draws one at least every PREVIEW_STALE_S 0.5 s (2026-12-08: the
     colour preview stood still while its fps, frames read, showed 24; not reproduced, the likeliest cause).
   - Too close: when NEAR_EDGE_SHARE 0.5% of the depth preview is within ~5 mm of the window's near end (raw >= 960;
