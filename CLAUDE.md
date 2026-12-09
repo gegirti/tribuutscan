@@ -425,7 +425,8 @@ One frame (`cloud.Scanner.feed`, GPU tracker):
 1. **Object piece.** The search runs on every 4th pixel, and the axial geometry is computed once per
    frame at the pose guess (`scene.axial`). The kept base is re-fitted once (`table_in_camera`). The
    source is the piece connected to the region's core where the guess puts it (`Scene.core`: the
-   cylinder over the base, or the ball's start radius when no base is known), after the plane cut. The
+   cylinder over the base, or the ball's start radius when no base is known; a ball piece of more than
+   SEED_GROWTH 2.5 x the last source's points is grown again from that source's cells), after the plane cut. The
    view-centre piece is used only before a region exists, or with fewer than MIN_SEEDS seeds; the first
    frame takes it at the viewer's aim when one was picked (then the scene prefers tracking's piece to
    the view centre's for the base vote and the first region).
@@ -713,8 +714,9 @@ Needs the user and the scanner:
 
 Known weaknesses (each measured, in docs/history.md):
 - No base known yet, an object apart from a layer it stands on (the speaker on the board, 2026-12-08 20:05): the
-  start ball's seeds take the layer, tracking follows it, new pieces start on it. Narrower seeds were tried and
-  dropped (cost speaker / devplatform / devaway half their frames).
+  start ball's seeds took the layer. Since 2026-12-09 a piece that balloons (SEED_GROWTH) is grown again from where
+  the last source was: the scan replays in 5 pieces instead of 11; always-narrow seeds cost other scans half their
+  frames. Once the platform is the base, board + object are tracked together (the base is lifted after Stop).
 - Black surfaces and thin flanges (the speaker, 2026-12-08). Black (colour luminance < 40) gives depth on
   59% of its pixels a frame, grey and white 96-99% (close range, scanner's Auto IR; IR not recorded, so
   whether exposure helps is untested). The basket's square flange lies 0.5-5.6 mm above the platform (median

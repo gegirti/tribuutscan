@@ -45,6 +45,12 @@ PLANE_MIN_CM2 = 80  # ...and cover this much area. A slice through a curved part
                     # a mostly hidden table 100 cm2 (one test each; revisit with turntable scans)
 CLUSTER_CELL_MM = 6.0  # cell size for finding the connected piece at the centre
 MIN_SEEDS = 20  # region-core points (scene.Scene.core) that place the tracking source instead of the centre
+# No base known yet: a piece grown from the start ball's seeds with more than SEED_GROWTH times the last tracked
+# source's points is grown again from the frame's points where that source was (near_cells). The 2026-12-08 20:05
+# speaker stood on a board, apart from it (its black flange has no depth); the ball also held a ring of the board,
+# and frame 1's piece was the board (39577 points against 7113: fitness 0.15), the scan in 11 pieces. Seeding only
+# where the source was, always, cost the speaker, devplatform and devaway half their frames.
+SEED_GROWTH = 2.5
 OUTPUT_CELL_MM = 3.0  # connectivity of the saved cloud: cubes further apart than this are not connected
 
 KEY_MOVE_MM, KEY_TURN_DEG = 3.0, 2.0  # merge a frame after this much motion since the last one...
@@ -373,6 +379,20 @@ def _ransac_plane(pts, rng, iterations):
 
 STEPS_26 = np.array([(dx << 42) + (dy << 21) + dz for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
                      if (dx, dy, dz) != (0, 0, 0)], np.int64)  # neighbour offsets in packed-key space
+STEPS_27 = np.append(STEPS_26, 0)  # (and the cell itself)
+
+
+def source_cells(xyz, to_world, cell_mm=CLUSTER_CELL_MM):
+    """The CLUSTER_CELL_MM cells (packed keys, sorted) a source's points (camera mm) fill in the world."""
+    return np.unique(pack(np.floor((xyz @ to_world[:3, :3].T + to_world[:3, 3]) / cell_mm).astype(np.int64)))
+
+
+def near_cells(xyz, to_world, cells, cell_mm=CLUSTER_CELL_MM):
+    """Which points (camera mm, at `to_world`) fall in `cells` (source_cells) or a cell next to one."""
+    keys = pack(np.floor((xyz @ to_world[:3, :3].T + to_world[:3, 3]) / cell_mm).astype(np.int64))
+    near = np.unique((cells[:, None] + STEPS_27).ravel())
+    pos = np.minimum(np.searchsorted(near, keys), len(near) - 1)
+    return near[pos] == keys
 
 
 def centre_piece(xyz, pix, shape, at=None):
@@ -402,7 +422,7 @@ def connected_piece(xyz, seeds, cell_mm=CLUSTER_CELL_MM):
     return piece[inv]
 
 
-def isolate_mask(xyz, pix, shape, rng, seeds=None, known=None, plane=None, at=None):
+def isolate_mask(xyz, pix, shape, rng, seeds=None, known=None, plane=None, at=None, fallback=None):
     """Mask of the object's points (support plane dropped, piece at the centre kept), and that plane
     ((n, c), or None). With `seeds` (bool mask: where the object should be, scene.Scene.core), the piece
     connected to the seeds left after the plane cut is kept instead, when there are MIN_SEEDS of them.
@@ -410,7 +430,8 @@ def isolate_mask(xyz, pix, shape, rng, seeds=None, known=None, plane=None, at=No
     where the pose guess puts it: without a cut the piece took in the whole floor, and the hand scan's
     frames 46-49 matched the model at 10-28%). `plane`: the table, already found (scene.Scene.
     table_in_camera): no search of the frame's own (support_plane, 7 ms a frame). `at`: the depth pixel the
-    piece is taken at instead of the centre (centre_piece)."""
+    piece is taken at instead of the centre (centre_piece). `fallback`: (seeds, most): a seeded piece of more
+    than `most` points is grown from these seeds instead, when MIN_SEEDS of them are left after the cut."""
     keep = np.ones(len(xyz), bool)
     if plane is None:
         plane = support_plane(xyz, rng, pix, shape)
@@ -421,6 +442,8 @@ def isolate_mask(xyz, pix, shape, rng, seeds=None, known=None, plane=None, at=No
         idx = np.nonzero(keep)[0]
         if seeds is not None and seeds[idx].sum() >= MIN_SEEDS:
             piece = connected_piece(xyz[idx], seeds[idx])
+            if fallback is not None and piece.sum() > fallback[1] and fallback[0][idx].sum() >= MIN_SEEDS:
+                piece = connected_piece(xyz[idx], fallback[0][idx])
         else:
             piece = centre_piece(xyz[idx], pix[idx], shape, at)
         keep[idx[~piece]] = False
@@ -811,6 +834,7 @@ class Scanner:
         self.piece_scenes, self.piece_maps = [], []  # the scene and marker map each finished piece had
         self.lost_since = None  # frame time the current loss began (frames with depth only)
         self.last_source = None  # the last tracked source's centre (camera mm): where a new piece looks first
+        self.source_cells, self.source_n = None, 0  # its cells (world, source_cells) and points: SEED_GROWTH
         import collections
         self.look = collections.deque(maxlen=LOOK_FRAMES)  # look_of the look piece's last tracked sources (likeness)
         self.look_piece = 0  # the piece whose tracked frames teach the look: the first, or the last one a click started
@@ -859,17 +883,19 @@ class Scanner:
             scene.observe(all_xyz, all_pix, shape, np.eye(4))
             keep = scene.object_mask(all_xyz, all_pix, shape, np.eye(4))
         else:  # the frame's piece where the guess puts the object (the middle of the view can miss a narrow one)
-            seeds = known = None
+            seeds = known = fallback = None
             at = self.aim if self.prev is None and not self.refind_needed else None  # (the first frame only)
             if self.prev is None and len(self.pieces) > 1:  # a new piece's first frame: the object as last seen
                 seeds, at = self.piece_start_seeds(frame, all_xyz, all_pix)
             if self.prev is not None:
                 to_world = scene_transform(self.pose @ guess)
                 seeds = scene.core(all_xyz, to_world)
+                if scene.plane is None and self.source_cells is not None:  # (the ball: it can take what it stands on)
+                    fallback = (near_cells(all_xyz, to_world, self.source_cells), SEED_GROWTH * self.source_n)
                 if self.lost_run and self.colours.ratio is not None:  # lost, the guess unsure: the object's colours
                     by_colour = self.colours.seeds(frame, all_xyz, all_pix, self.object_reach())
                     if by_colour is not None and by_colour.sum() >= MIN_SEEDS:
-                        seeds = by_colour
+                        seeds, fallback = by_colour, None
                         self.stats["colour_seeded"] += 1
                 if scene.mode == "still" and scene.plane is not None:  # the table: the kept base re-fitted, once
                     table = scene.table_in_camera(all_xyz, to_world)
@@ -880,9 +906,10 @@ class Scanner:
             if picked is not None:  # the click says where the object is: its piece, whatever else said so
                 seeds, at = None, picked
             if table_plane is not None:
-                keep, _ = isolate_mask(all_xyz, all_pix, shape, self.rng, seeds, plane=table_plane, at=at)
+                keep, _ = isolate_mask(all_xyz, all_pix, shape, self.rng, seeds, plane=table_plane, at=at,
+                                       fallback=fallback)
             else:
-                keep, plane = isolate_mask(all_xyz, all_pix, shape, self.rng, seeds, known, at=at)
+                keep, plane = isolate_mask(all_xyz, all_pix, shape, self.rng, seeds, known, at=at, fallback=fallback)
                 self.frame_table = table_normal(all_xyz, plane)
         xyz, pix = all_xyz[keep], all_pix[keep]
         if len(xyz) < 500 // seg ** 2:
@@ -1004,6 +1031,8 @@ class Scanner:
                 self.unconfirmed = undo
             self.last_t, self.lost_run, self.lost_since = t, 0, None
             self.last_source, self.like_source, self.away_frames = xyz.mean(0), None, 0
+            if scene.plane is None:  # (SEED_GROWTH: only while there is no base)
+                self.source_cells, self.source_n = source_cells(xyz, scene_transform(self.pose)), len(xyz)
             self.cue.pop("away", None)
             if len(self.pieces) - 1 == self.look_piece:  # the object's look, from the first piece (or a clicked one)
                 self.look.append(seen)
@@ -1479,6 +1508,7 @@ class Scanner:
         return dict(index=index, pose=self.pose.copy(), motion=self.motion, motion_s=self.motion_s,
                     last_t=self.last_t, lost_run=self.lost_run, lost_since=self.lost_since,
                     away_frames=self.away_frames, last_source=self.last_source, like_source=self.like_source,
+                    source_cells=(self.source_cells, self.source_n),
                     look=list(self.look), scene=self.scene.snapshot(), scene_of=self.scene,
                     markers=(self.marker_map.pos.copy(), self.marker_map.count.copy()), marker_map=self.marker_map,
                     feat=(self.prev_feat, self.feat_pose))
@@ -1492,6 +1522,7 @@ class Scanner:
         self.pose, self.motion, self.motion_s, self.last_t = u["pose"], u["motion"], u["motion_s"], u["last_t"]
         self.lost_run, self.lost_since, self.away_frames = u["lost_run"], u["lost_since"], u["away_frames"]
         self.last_source, self.like_source = u["last_source"], u["like_source"]
+        self.source_cells, self.source_n = u["source_cells"]
         self.look.clear()
         self.look.extend(u["look"])
         if self.scene is u["scene_of"]:  # (the same piece: a new one starts afresh anyway)

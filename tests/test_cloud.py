@@ -336,6 +336,33 @@ def test_without_a_base_the_source_follows_the_ball_when_the_centre_misses():
     assert scene.core(xyz, np.eye(4)) is None
 
 
+def test_without_a_base_a_piece_that_balloons_is_grown_from_where_the_source_was():
+    """No base known: the start ball's seeds also hold a ring of the board the object stands apart from (the
+    2026-12-08 speaker: its black flange has no depth), and the piece grown from them is the board. A piece of more
+    than SEED_GROWTH times the last source's points is grown again from the cells that source filled."""
+    rng = np.random.default_rng(0)
+    obj = rng.uniform([-40, -40, 250], [40, 40, 260], (3000, 3))  # the speaker's top, 10 mm thick
+    board = np.c_[rng.uniform(-150, 150, (20000, 2)), rng.uniform(285, 286, 20000)]
+    board = board[np.abs(board[:, :2]).max(1) > 55]  # (round the speaker: the flange's gap, no depth)
+    floor = np.c_[rng.uniform(-200, 200, (20000, 2)), np.full(20000, 300.0)]  # the platform, cut as the plane
+    xyz = np.vstack([obj, board, floor])
+    pix = np.c_[640 + xyz[:, 0] * 2, 400 + xyz[:, 1] * 2].astype(int)
+    plane = (np.array([0.0, 0.0, -1.0]), 300.0)
+    pose = np.eye(4)
+    pose[:3, 3] = [5.0, -3.0, 2.0]  # the guess: a few mm off the last pose
+    near = cl.near_cells(xyz, pose, cl.source_cells(obj, np.eye(4)))
+    assert near[:len(obj)].mean() > 0.95 and not near[len(obj):].any()
+    ball = np.linalg.norm(xyz - obj.mean(0), axis=1) <= 82
+    wide, _ = cl.isolate_mask(xyz, pix, (800, 1280), rng, ball, plane=plane)
+    assert wide[len(obj):len(obj) + len(board)].mean() > 0.9  # the board
+    fall = (near, cl.SEED_GROWTH * len(obj))
+    keep, _ = cl.isolate_mask(xyz, pix, (800, 1280), rng, ball, plane=plane, fallback=fall)
+    assert keep[:len(obj)].all() and not keep[len(obj):].any()
+    small = ball & (np.arange(len(xyz)) < len(obj))  # a piece that does not balloon keeps the ball's
+    assert (cl.isolate_mask(xyz, pix, (800, 1280), rng, small, plane=plane, fallback=(near, 0.5 * len(obj)))[0]
+            [:len(obj)]).all()
+
+
 def test_a_warm_spare_tracker_is_taken_by_the_first_frame():
     """cloud.warm (the viewer's countdown, the worker's "prepare") makes the GPU tracker beforehand; the scan's
     first frame takes it instead of making one (1.9 s that the second frame waited for, every live scan of

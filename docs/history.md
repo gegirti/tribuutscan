@@ -1550,3 +1550,11 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
     carries those scans through fast moves without a base; a narrow seed loses the object when the guess is off.
     Open: a seed that is narrow only when the wide one grows a piece much larger than the model (fitness-guided),
     or the base voted from the first frames when the object stands on a layer.
+- THE BALLOONING PIECE, GATED (2026-12-09). Instead of narrow seeds always: while no base is known, a piece grown from
+  the start ball's seeds with more than SEED_GROWTH 2.5 times the last tracked source's points is grown again from
+  the frame's points in or next to the 6 mm cells that source filled (`isolate_mask(fallback=...)`, `near_cells`;
+  colour seeds and clicks are left alone). The 20:05 replay: 11 pieces / 308 tracked live -> 5 pieces / 657 (the
+  always-narrow version: 2 / 676); its frames 2-6 are still lost, the recording's own 2 s start gap (warm-up, not
+  yet seen live). All 17 datasets, both trackers (captures/eval/20261209-150947-gate GPU, -150949-gate CPU, against
+  the 11-12 tb2 runs and the 12-08 speaker runs): the CPU tracker identical but float noise in base_lifted_mm; the
+  GPU equal but speaker 1225 -> 1227 tracked (relocked 23 -> 13, doubled 1.08 -> 1.32%) and float noise.
