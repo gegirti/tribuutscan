@@ -269,8 +269,9 @@ def find_markers_loop(color):
         t = time.time()
         if found_markers["on"] and color.raw and color.stamp != found_markers["stamp"]:
             found_markers["stamp"] = color.stamp
-            luma = np.frombuffer(color.raw, np.uint8, color.cap.width * color.cap.height * 2)[0::2]
-            found_markers["list"] = markers.detect_fast(luma.reshape(color.cap.height, color.cap.width))
+            raw = color.raw
+            luma = np.frombuffer(raw, np.uint8, color.cap.width * color.cap.height * 2)[0::2]
+            found_markers["list"] = markers.detect_fast(luma.reshape(color.cap.height, color.cap.width), yuyv=raw)
         elif not found_markers["on"]:
             found_markers["list"] = []
         time.sleep(max(0.0, 1 / found_markers["hz"] - (time.time() - t)))

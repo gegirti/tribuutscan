@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .image import yuyv_pixels, yuyv_to_rgb
+
 RADII = (4, 6, 9, 13)  # dot radius in pixels to look for (at 1280x800, about 15-50 cm away)
 MIN_CONTRAST = 60  # dot minus ring brightness, 0-255. Shaded markers (~40) are missed: below
                    # ~60 key labels, logos and highlights look the same, so reliability wins.
@@ -152,14 +154,18 @@ def point_contrast(gray, x, y, r):
     return dot - ring if dot >= MIN_DOT else 0.0
 
 
-def detect_fast(luma, rgb=None):
+def detect_fast(luma, rgb=None, yuyv=None):
     """Like detect_half, ~10x faster with OpenCV: bright blobs from a background-subtracted threshold
     and connected components are the candidates; each still passes refine()'s checks (round, filled,
-    dark ring all round, not tiny) and the white check when colour is given. Falls back to
-    detect_half without OpenCV. luma: (H, W) uint8 brightness of the colour image."""
+    dark ring all round, not tiny) and the white check when colour is given: `rgb` (H, W, 3), or the
+    frame's `yuyv` bytes (a live frame: only the dots' pixels are converted; without the check the board's
+    white squares passed, 2026-12-11). Falls back to detect_half without OpenCV. luma: (H, W) uint8
+    brightness of the colour image."""
     try:
         import cv2
     except ImportError:
+        if rgb is None and yuyv is not None:
+            rgb = yuyv_to_rgb(yuyv, luma.shape[1], luma.shape[0])
         return detect_half(rgb if rgb is not None else np.repeat(luma[..., None], 3, axis=2))
     g = np.ascontiguousarray(luma[::2, ::2]).astype(np.float32)
     bright = ((g > MIN_DOT) & (g - cv2.blur(g, (25, 25)) > MIN_CONTRAST / 2)).astype(np.uint8)
@@ -180,10 +186,16 @@ def detect_fast(luma, rgb=None):
         fx, fy, rr, elongation, ring_dark = refine(g, ix, iy, r)
         if elongation > MAX_ELONGATION or ring_dark < MIN_RING_DARK or rr < lo:
             continue
-        if rgb is not None:
+        if rgb is not None or yuyv is not None:
             kk = max(1, int(0.6 * rr))
             X, Y = int(round(2 * fx)), int(round(2 * fy))
-            dot = rgb[Y - 2 * kk:Y + 2 * kk + 1:2, X - 2 * kk:X + 2 * kk + 1:2].reshape(-1, 3).astype(np.int16)
+            if rgb is not None:
+                dot = rgb[Y - 2 * kk:Y + 2 * kk + 1:2, X - 2 * kk:X + 2 * kk + 1:2].reshape(-1, 3).astype(np.int16)
+            else:  # the same pixels, converted alone (image.yuyv_to_rgb's formula: identical values)
+                h, w = luma.shape
+                ys, xs = np.meshgrid(np.arange(max(Y - 2 * kk, 0), min(Y + 2 * kk + 1, h), 2),
+                                     np.arange(max(X - 2 * kk, 0), min(X + 2 * kk + 1, w), 2), indexing="ij")
+                dot = yuyv_pixels(yuyv, w, xs.ravel(), ys.ravel()).astype(np.int16)
             if len(dot) and (dot.max(1) - dot.min(1)).mean() > MAX_TINT:
                 continue
         found.append((2 * fx, 2 * fy, 2 * rr, float(g[int(round(fy)), int(round(fx))])))

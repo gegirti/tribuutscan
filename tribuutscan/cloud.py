@@ -1796,7 +1796,7 @@ class Scanner:
             if self.no_markers >= MARKER_IDLE_FRAMES and self.stats["frames"] % MARKER_IDLE_EVERY:
                 return np.empty((0, 3))
             from .features import luma_of
-            found = markers.detect_fast(luma_of(frame), frame.get("color"))
+            found = markers.detect_fast(luma_of(frame), frame.get("color"), frame.get("yuyv"))
         if not len(found):  # (nothing to place: a live frame's depth stays packed)
             self.no_markers += 1
             return np.empty((0, 3))

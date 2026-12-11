@@ -1558,3 +1558,18 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
   yet seen live). All 17 datasets, both trackers (captures/eval/20261209-150947-gate GPU, -150949-gate CPU, against
   the 11-12 tb2 runs and the 12-08 speaker runs): the CPU tracker identical but float noise in base_lifted_mm; the
   GPU equal but speaker 1225 -> 1227 tracked (relocked 23 -> 13, doubled 1.08 -> 1.32%) and float noise.
+- LIVE FRAMES SKIPPED THE MARKERS' WHITE CHECK (2026-12-11, the necklace bust on the ChArUco board on the white
+  platform, long range, 20261211-203159). Live 12 fps, lost at frame 272, a second piece of 548 frames left out;
+  its replay held one piece to frame ~760. Live and replay agreed within 0.05 mm to frame 196, then the live fit
+  got worse (197: fitness 0.85 / rmse 0.70 mm vs 0.96 / 0.50) and never recovered. Replaying frames as the
+  worker gets them (depth.LazyFrame: YUYV bytes, no "color") reproduced live exactly; neither the countdown's
+  spare tracker, the model view, the merge process, decode_strided nor the GPU unpack (both identical to
+  decode_depth on every frame checked) changed anything. `frame_markers` passed `frame.get("color")`, None live,
+  so `markers.detect_fast` skipped its white check: the board's white squares in black passed as markers (used
+  in 14 frames live, 3 in the replay). detect_fast now takes the frame's YUYV bytes and converts only the dots'
+  pixels (identical values); live frames then track as the replay does (frames 0-300: equal). The viewer's
+  marker ring passes them too. Replays, evaluate and bench (non-live) are unchanged: they always had colour.
+  Seen beside it, not fixed: live stalls of 0.2-1.9 s (46 frames > 150 ms, 19 s of the 58 s): shape_candidate
+  after any 0.5 s gap (FPFH, 0.25-0.75 s), relock (~0.6 s, 0.35 of it model_points), refind_anywhere ~0.1 s on
+  every lost frame; and the edge-on turn of a flat bust while the scanner was lowered slid 13 degrees (frames
+  298-318) against the model of the first pass; the second pass alone tracks cleanly (Optimise 2 mm).
