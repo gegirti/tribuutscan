@@ -940,6 +940,23 @@ def test_only_frames_like_the_object_start_a_new_piece():
     assert i >= len(shelf)  # on the hand
 
 
+def test_a_few_slow_lost_frames_start_no_piece():
+    """Live, a stall lets few frames through: 1 s of frame time with only a handful of lost frames tried (the stand's
+    scan, 2026-12-12: 3 frames in 1.1 s) is not yet a new piece; PIECE_MIN_TRIES frames in it are."""
+    rng = np.random.default_rng(4)
+    s = cl.Scanner("small", log=lambda m: None)
+    s.stats["merged"] = 5
+    hand = lump(rng, 3000, 60, 360)
+    for i, t in enumerate([0.0, 0.3, 1.4, 1.9, 2.4]):  # 5 frames over 2.4 s
+        s.lost_long(t, i, "object", hand)
+    assert len(s.pieces) == 1 and s.lost_tries == 5
+    i = 5
+    while len(s.pieces) == 1:
+        s.lost_long(2.4 + 0.1 * (i - 4), i, "object", hand)
+        i += 1
+    assert s.lost_tries == cl.PIECE_MIN_TRIES and i == cl.PIECE_MIN_TRIES
+
+
 def test_unsure_frames_at_another_distance_start_no_piece():
     """An "unsure" lost frame whose piece lies further from the object's distance than LOOK_NEAR (the 11-06 18:39
     scan's swings to the shelf, ~6x the points 18 cm further, and to a hand as big ~17 cm further) starts the piece

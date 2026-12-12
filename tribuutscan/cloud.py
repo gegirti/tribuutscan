@@ -83,6 +83,9 @@ PIECE_AFTER_S = 1.0  # lost this long (frame time, frames with depth) with every
 # in a new piece: a pose chain, scene and tracking volume of its own, joined to the others after Stop
 # (join_pieces). Lost frames were thrown away before (2026-11-05: a lost stretch of the 11-02 17:07 hand scan,
 # replayed as a fresh start, tracked 34 of its 35 frames)
+PIECE_MIN_TRIES = 8  # ...and only once this many lost frames have tried to recover in it (lost_long): live, a stall
+# lets few frames through, and on 2026-12-12 the stand's scan went on in a new piece after 3 lost frames in 1.1 s
+# (gaps of 0.3, 1.1 and 0.5 s), a piece that never joined. At 10-15 fps 1 s holds 10-15 frames: unchanged there
 PIECE_MIN_KEYFRAMES = 5  # a piece with fewer keyframes is dropped as noise
 LOOK_FRAMES = 30  # the object's look (Scanner.look, look_of): its source in the last this many tracked frames...
 LOOK_SIZE, LOOK_POINTS, LOOK_NEAR = (0.5, 2.0), 0.35, (0.3, 100.0)  # ...and a lost frame's piece is "object" with
@@ -847,6 +850,7 @@ class Scanner:
         self.pieces = [{"first_index": 0}]
         self.piece_scenes, self.piece_maps = [], []  # the scene and marker map each finished piece had
         self.lost_since = None  # frame time the current loss began (frames with depth only)
+        self.lost_tries = 0  # its lost frames that tried to recover (PIECE_MIN_TRIES)
         self.last_source = None  # the last tracked source's centre (camera mm): where a new piece looks first
         self.source_cells, self.source_n = None, 0  # its cells (world, source_cells) and points: SEED_GROWTH
         import collections
@@ -1571,7 +1575,7 @@ class Scanner:
         """What take_back restores: the state of a loss before a pose found anywhere (refind_anywhere,
         refind_shape) at frame `index`."""
         return dict(index=index, pose=self.pose.copy(), motion=self.motion, motion_s=self.motion_s,
-                    last_t=self.last_t, lost_run=self.lost_run, lost_since=self.lost_since,
+                    last_t=self.last_t, lost_run=self.lost_run, lost_since=self.lost_since, lost_tries=self.lost_tries,
                     away_frames=self.away_frames, last_source=self.last_source, like_source=self.like_source,
                     source_cells=(self.source_cells, self.source_n),
                     look=list(self.look), scene=self.scene.snapshot(), scene_of=self.scene,
@@ -1586,6 +1590,7 @@ class Scanner:
         u, self.unconfirmed, self.hold = self.unconfirmed, None, 0
         self.pose, self.motion, self.motion_s, self.last_t = u["pose"], u["motion"], u["motion_s"], u["last_t"]
         self.lost_run, self.lost_since, self.away_frames = u["lost_run"], u["lost_since"], u["away_frames"]
+        self.lost_tries = u["lost_tries"]
         self.last_source, self.like_source = u["last_source"], u["like_source"]
         self.source_cells, self.source_n = u["source_cells"]
         self.look.clear()
@@ -1609,7 +1614,7 @@ class Scanner:
     def lost_long(self, t, index, like="object", xyz=None):
         """A lost frame with depth. Frames whose piece may be the object (likeness "object" or "unsure") run the
         clock (frame time; 0.1 s a frame without stamps), a frame of something else ("other") starts it again; after
-        PIECE_AFTER_S the scan goes on in a new piece from the next frame (start_piece), taken where that piece was
+        PIECE_AFTER_S and PIECE_MIN_TRIES such frames the scan goes on in a new piece from the next frame (start_piece), taken where that piece was
         (like_source). ("unsure" counts: devplatform on the CPU tracker lost the hand where the pass from above
         began, a third of its points and half its size by then, "object" and "unsure" by turns; with only "object"
         counting no piece began, relock tried on until it took a wrong pose and Optimise had to move 9.5 mm.)"""
@@ -1624,8 +1629,10 @@ class Scanner:
             self.like_source = xyz.mean(0)
         now = t if t is not None else 0.1 * self.stats["frames"]
         if self.lost_since is None:
-            self.lost_since = now
-        elif now - self.lost_since >= PIECE_AFTER_S and self.stats["merged"]:
+            self.lost_since, self.lost_tries = now, 1
+            return
+        self.lost_tries += 1
+        if now - self.lost_since >= PIECE_AFTER_S and self.lost_tries >= PIECE_MIN_TRIES and self.stats["merged"]:
             self.start_piece(index + 1)
 
     def pick(self, kind, uv):

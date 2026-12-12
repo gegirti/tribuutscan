@@ -1608,3 +1608,11 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
   rest 1.2 s); gaps between finished frames over 150 ms: 57, 20.3 s, longest 1.58 s. The recording holds only the
   frames the live scan took, so its own 33 gaps over 150 ms (13.2 s) are in every replay of it, and each gap over
   GAP_S starts the shape check again: replays overstate the gaps, the worker's slow frames are the measure.
+- STALL PLAN, PHASE 2: THE PIECE CLOCK COUNTS TRIES (2026-12-12). A new piece (lost_long) now needs PIECE_MIN_TRIES 8
+  lost frames that tried to recover as well as PIECE_AFTER_S of frame time: live, a stall lets few frames through,
+  and the stand's scan went on in a new piece after 3 lost frames in 1.1 s. Evaluate GPU, all 19 datasets
+  (captures/eval/20261212-153155-p2-gpu against -151922-p1base-gpu): identical but devaway (3022 -> 3023 tracked,
+  float-sized changes) and speaker (see below). On the recordings at their own pace it changes nothing: their losses
+  hold 10-15 frames a second. SPEAKER UNDER LOAD: the baseline and this run, each beside three other evaluations,
+  tracked 33 of speaker's 1241 frames; the same commit alone tracks 1196 (this morning 1201). Replays are meant
+  not to depend on timing; under way.
