@@ -46,3 +46,24 @@ def test_white_check_from_yuyv_bytes():
     assert mk.detect_fast(luma8, yuyv=raw) == by_rgb
     assert len(by_rgb) == 1 and abs(by_rgb[0][0] - 80) < 2
     assert len(mk.detect_fast(luma8)) == 2  # (no colour: both pass)
+
+
+def test_locate_refuses_a_silhouette():
+    """A dot without depth whose ring has depth on one side only is the background seen past an object's edge
+    (2026-12-12, a stand's neck notch): refused. The same ring with the dot's own depth, or all round, is a marker."""
+    from tribuutscan.calib import CAMERA
+    depth = np.full((800, 1280), 200.0, np.float32)
+    x, y, r = 640.0, 400.0, 8.0
+    u0, v0 = CAMERA.depth_px(x, y, float(CAMERA.depth_mm(np.float32(200.0))))
+    vv, uu = np.mgrid[:800, :1280]
+    rd = max(r * CAMERA.reg["ax"], 2.0)
+    dot = np.hypot(uu - u0, vv - v0) <= rd
+    found = [(x, y, r, 0.0)]
+    assert mk.locate(depth, found)[0] is not None  # a marker on a flat face
+    depth[dot] = 0
+    assert mk.locate(depth, found)[0] is not None  # its dot without depth, the ring all round
+    depth[uu < u0] = 0
+    assert mk.locate(depth, found)[0] is None  # the ring on one side only: an edge
+    depth[dot & (uu >= u0 - rd)] = 200.0
+    depth[dot] = 200.0
+    assert mk.locate(depth, found)[0] is not None  # the dot has depth: on a surface, by an edge

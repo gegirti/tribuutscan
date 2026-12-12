@@ -135,6 +135,11 @@ RING = (1.8, 4.0)  # depth ring around a dot, in dot radii: beyond the 6/10 mm b
 RING_MIN_PX = 30  # valid depth pixels needed in the ring
 RING_MAX_RMS_MM = 1.0  # ring must be flat to this (estimate; depth noise ~1 mm)
 DOT_MIN_PX = 10  # without a usable ring, the dot's own depth is used if this many of its pixels have it
+RING_SECTORS, SECTOR_COVER, DOT_COVER = 7, 0.3, 0.5  # a ring with depth all round (this many of 8 sectors at
+# least this full), or a dot with its own depth (this share of its pixels): else a silhouette's "marker" (the
+# background seen through a notch of the object, its edge as the ring) that slides as the view turns. 2026-12-12
+# necklace stand: one such vetoed good poses and split the scan; kept 91% / 93% of the real sightings on the
+# marker / speaker recordings and none of the notch's (captures/20261212-105432-scan, frames 195-228, 1026-1044)
 HALF_RADII = (3, 4, 5, 7)  # dot radii to search at half resolution (smaller ones were glints)
 
 
@@ -208,7 +213,8 @@ def locate(depth, found):
     A plane is fitted to the valid depth in a ring around the dot and the camera ray through the
     dot's centre is intersected with it (normal from the plane). Without enough ring depth, the dot's
     own median depth is used (normal None): on this scanner the dot usually has depth. Colour
-    pixels map to depth pixels through calib.CAMERA (an estimate until calibrated).
+    pixels map to depth pixels through calib.CAMERA (an estimate until calibrated). A dot without depth of its
+    own whose ring has depth only on some sides is refused (RING_SECTORS): an object's silhouette.
     """
     from .calib import CAMERA
     h, w = depth.shape
@@ -229,9 +235,17 @@ def locate(depth, found):
         win = depth[v_lo:v_hi, u_lo:u_hi]
         vv, uu = np.mgrid[v_lo:v_hi, u_lo:u_hi]
         dist = np.hypot(uu - u0, vv - v0)
-        ring = (dist >= RING[0] * rd) & (dist <= RING[1] * rd) & (win > 0)
+        band = (dist >= RING[0] * rd) & (dist <= RING[1] * rd)
+        ring = band & (win > 0)
+        disc = dist <= 0.8 * rd
+        if (win[disc] > 0).mean() < DOT_COVER:  # no depth of its own: the ring must have it all round
+            sector = ((np.arctan2(vv - v0, uu - u0) + np.pi) * (4 / np.pi)).astype(int) % 8
+            full = np.bincount(sector[ring], minlength=8) >= SECTOR_COVER * np.bincount(sector[band], minlength=8)
+            if full.sum() < RING_SECTORS:
+                out.append(None)
+                continue
         if ring.sum() < RING_MIN_PX:
-            dot = (dist <= 0.8 * rd) & (win > 0)  # fallback: the dot's own depth (usually present here)
+            dot = disc & (win > 0)  # fallback: the dot's own depth (usually present here)
             if dot.sum() >= DOT_MIN_PX:
                 point = CAMERA.backproject(u0, v0, float(np.median(CAMERA.depth_mm(win[dot]))))
                 out.append((point, None))

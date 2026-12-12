@@ -1573,3 +1573,25 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
   after any 0.5 s gap (FPFH, 0.25-0.75 s), relock (~0.6 s, 0.35 of it model_points), refind_anywhere ~0.1 s on
   every lost frame; and the edge-on turn of a flat bust while the scanner was lowered slid 13 degrees (frames
   298-318) against the model of the first pass; the second pass alone tracks cleanly (Optimise 2 mm).
+- A SILHOUETTE PASSED AS A MARKER (2026-12-12, the necklace stand on the ChArUco board on the white platform, long
+  range, scanner nearly level, 20261212-105432: 1874 frames, live 14.4 fps). Live it lost at frame 1037, near the end
+  of the turn back at the front, and a second piece of 834 frames was left out. Frames 1036-1039 fitted the shape at
+  fitness 0.98 / rmse 0.53 mm but were refused by ONE marker whose map error grew 0.2 -> 3.0 mm in 8 frames (also
+  frames 197-225, 2.1-3.0 mm); the shape (degeneracy 0.009, the flat front) was too loose for `odd_markers` (needs
+  0.02). Then relock / shape stalls (0.3, 1.1, 0.5 s between frames) used up PIECE_AFTER_S. The "marker" was a white
+  box in the background seen through the stand's neck notch, the stand's grey edge as its ring: not on the object,
+  so it slid as the platform turned. `markers.locate` now refuses a dot without depth of its own (< DOT_COVER 50% of
+  its pixels) whose ring band has depth on fewer than RING_SECTORS 7 of 8 sectors (each >= 30% full). Sightings kept:
+  marker recording 91%, speaker 93% (its holes: the platform behind gives the dot depth), the notch 0 of 94.
+  The live-style replay (LazyFrame) of the whole recording: 1 piece, 0 lost; Optimise 246 loops, 1.82 mm at the
+  object; mesh.stl one closed part. It also never found a base (plane None: level view, the board and the platform
+  only at a grazing angle; the cut was the start ball, radius 308 mm), hence the background in the live output; the
+  closed solid lost the board strip in Poisson. The neck's top was never seen (a Poisson dome).
+  Evaluate, all 17 datasets, GPU (captures/eval/20261212-111246-ringa-gpu against -ringb-gpu, HEAD 7479c07) and the
+  CPU tracker on six (-114350-ringa-cpu / -ringb-cpu): marker scatter markers 0.93 -> 0.41 mm, markersgap 0.98 ->
+  0.41, devaway 2.68 -> 0.54, devplatform 0.97 -> 0.83, synth 0.27 -> 0.11 (CPU: 0.95 -> 0.52, 1.00 -> 0.48);
+  synth ATE 0.33 -> 0.22, synthfp 0.32 -> 0.23, synthplate 1.48 -> 1.71 (73 -> 80 tracked), synthhard marker scatter
+  0.32 -> 0.49 (ATE equal); speaker GPU 1 -> 2 pieces, both joined, jumps 4 -> 1; the rest equal. CPU tracker:
+  speaker 714 -> 140 tracked (before: 14 jumps of 15-55 mm, 20% doubled; after: lost early, piece 2 left out:
+  unusable both ways), devclicks 669 -> 886 tracked, joined 3 -> 4 of 10 -> 9 pieces, but doubled 0.4 -> 2.2% and
+  jumps 1 -> 3.

@@ -145,6 +145,9 @@ block, a long-range board calibration, 30 fps.
   (GPU 1224 -> 1173 tracked, a second piece), and the CPU tracker lost hold on the dev scenes
   (devplatform doubled 1.1 -> 24%, Optimise's correction at the object 0.8 -> 40.7 mm). Tape holes over,
   or put real markers beside the part. Down-weighting them (~3 mm sigma, no Optimise loops) is untried.
+  SILHOUETTES (2026-12-12): background seen through an object's notch, its edge as the ring, passed as a marker
+  and slid as the platform turned (it split the necklace stand's scan). `locate` refuses a dot without depth of its
+  own whose ring has depth on fewer than 7 of 8 sides; real sightings kept 91-93%.
 - USB interface 6 (HID, `/dev/hidraw*`, root only) names itself "CR-Scan FerretIMU": the ICM-40608
   IMU, not the control channel. `imu.py` reads it over usbfs (same udev rule; usbhid is unbound from
   interface 6 only and rebound after). It sends only while switched on over the command channel
