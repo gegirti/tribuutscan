@@ -316,6 +316,7 @@ def run(commands, replies, port=view3d.PORT):
                                 f"; lost {source.scanner.stats['lost']}, found again {source.scanner.stats['relocked']} "
                                 f"({source.scanner.stats['shape_refinds']} by shape)"
                                 + (f"; GPU {source.scanner.stats['gpu_ms']}" if source.scanner.stats.get("gpu_ms") else "")))
+            replies.put(("log", f"worker: {cl.slow_summary(source.scanner.stats)}"))
             make_mesh = len(cmd) > 1 and bool(cmd[1])
             try:  # Optimise right away (user decision): loop closures, pose graph, merge again
                 from . import optimise

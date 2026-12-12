@@ -18,6 +18,7 @@ camera model's source and fingerprint, and `sources`: the recordings the frame i
 so a scan can be fused again from its raw frames).
 """
 import bisect
+import contextlib
 import json
 import sys
 import time
@@ -131,6 +132,8 @@ ODD_MARKERS, PINNED = 2, 4.0  # a solve failed only by this many markers, on a s
 # over track.DEGENERATE, is solved again without them (2026-11-05, still scans of the dark hand on the calibration
 # board: every lost frame used one marker and fitted the shape at 0.99 / 0.11 mm, degeneracy 0.037 - a spurious
 # "marker" on the board's pattern; 2-3% of the frames that used a marker with 13 fps, 6-16% at 18-19 fps)
+SLOW_S = 0.15  # a frame that takes this long counts in stats["slow"], its time split by cause (Scanner.timed): the
+# live necklace stand scan of 2026-12-12 had 33 frame gaps over 150 ms, 13 s of 130, every one at a loss
 MODEL_EVERY = 5  # the CPU tracker's model: its levels are rebuilt after this many merges
 LABEL_STEP = 8  # per-frame labels (and the viewer's object mask) at 1/8 of the frame size (160 x 100)
 BIAS = 1 << 20  # voxel coordinates are packed into one int64 key, 21 bits each
@@ -586,6 +589,16 @@ def write_poses(path, poses):
             f.write(f"{i} " + " ".join(f"{v:.6f}" for v in p.ravel()) + "\n")
 
 
+def slow_summary(stats):
+    """One line on a scan's slow frames (stats["slow"], Scanner.feed): how many, their seconds, the causes by time."""
+    slow = stats.get("slow")
+    if not slow:
+        return f"no frame over {SLOW_S * 1000:.0f} ms"
+    by = sorted(slow["by"].items(), key=lambda kv: -kv[1][1])
+    return (f"{slow['frames']} frames over {SLOW_S * 1000:.0f} ms, {slow['s']:.1f} s: "
+            + ", ".join(f"{cause} {sec:.1f} s ({n})" for cause, (n, sec) in by))
+
+
 def turn_axis(poses, min_deg=TURN_AXIS_MIN_DEG):
     """The axis a platform turned the object about (unit, world, pointing the way the cameras' up does) over
     the tracked camera poses, or None: turned less than `min_deg`. Each pose relative to the first is a turn
@@ -744,6 +757,7 @@ class Scanner:
         self.pose, self.motion, self.prev, self.last_merged = np.eye(4), np.eye(4), None, None
         self.poses = []
         self.model, self.model_merged = None, -1  # cloud-so-far, prepared for relocking
+        self.frame_parts, self.nest = {}, []  # this frame's time by cause (timed), and the open timings
         self.stats = {"frames": 0, "merged": 0, "lost": 0, "relocked": 0, "plane_frames": 0, "markers": [],
                       "tracking": True, "shape_refinds": 0, "object_turns": False}
         from .scene import Scene
@@ -853,7 +867,46 @@ class Scanner:
             self.stats["aim"] = list(self.aim)
 
     def feed(self, frame, index=None):
-        """Process one frame set ({'color', 'depth'}); returns True if it was merged into the cloud."""
+        """Process one frame set ({'color', 'depth'}); returns True if it was merged into the cloud. A frame over
+        SLOW_S is counted in stats["slow"]: {"frames", "s", "by": {cause: [frames, s]}} (timed; "rest" untimed)."""
+        self.frame_parts, self.nest = {}, []
+        t0 = time.perf_counter()
+        try:
+            return self.feed_frame(frame, index)
+        finally:
+            took = time.perf_counter() - t0
+            if took >= SLOW_S:
+                slow = self.stats.setdefault("slow", {"frames": 0, "s": 0.0, "by": {}})
+                slow["frames"] += 1
+                slow["s"] = round(slow["s"] + took, 3)
+                parts = dict(self.frame_parts, rest=took - sum(self.frame_parts.values()))
+                for cause, dt in parts.items():
+                    if dt >= 0.005:
+                        entry = slow["by"].setdefault(cause, [0, 0.0])
+                        entry[0], entry[1] = entry[0] + 1, round(entry[1] + dt, 3)
+
+    @contextlib.contextmanager
+    def timed(self, cause):
+        """Count the time inside under `cause` in this frame's parts (frame_parts), less what timings nested in it
+        count under their own."""
+        t0 = time.perf_counter()
+        self.nest.append(0.0)
+        try:
+            yield
+        finally:
+            dt = time.perf_counter() - t0
+            inner = self.nest.pop()
+            self.frame_parts[cause] = self.frame_parts.get(cause, 0.0) + dt - inner
+            if self.nest:
+                self.nest[-1] += dt
+
+    def timed_call(self, cause, fn, *args):
+        """fn(*args), timed under `cause`."""
+        with self.timed(cause):
+            return fn(*args)
+
+    def feed_frame(self, frame, index=None):
+        """feed's work."""
         stats, fuse = self.stats, self.fuse
         index = stats["frames"] if index is None else index
         stats["frames"] += 1
@@ -957,28 +1010,32 @@ class Scanner:
             elif self.prev is not None:
                 if self.track_with == "gpu":
                     self.cue["features"] = False
-                    step, info = self.gpu_step(xyz, marker_pts, guess)
-                    ok = self.accepted(info, step, xyz)
+                    with self.timed("track"):
+                        step, info = self.gpu_step(xyz, marker_pts, guess)
+                        ok = self.accepted(info, step, xyz)
                     if not ok and self.odd_markers(info, xyz):  # one or two markers against a shape that pins it
                         step, info = self.gpu_step(xyz, marker_pts[:0], guess)
                         ok = self.accepted(info, step, xyz)
                         stats["odd_markers"] = stats.get("odd_markers", 0) + 1
                     if not ok and self.features is not None and self.likeness(seen) != "other":  # an ORB start, again
-                        feat, retry = self.orb_guess(frame, pix, xyz)
+                        with self.timed("orb guess"):
+                            feat, retry = self.orb_guess(frame, pix, xyz)
                         if retry is not None:
                             step, info = self.gpu_step(xyz, marker_pts, retry)
                             ok = self.accepted(info, step, xyz)
                             self.feature_starts += 1
                     alt = None
                     if ok and self.after_gap(t):  # a second opinion by shape (GAP_S)
-                        alt = self.shape_candidate(xyz, marker_pts, t, every_s=0.0)  # (once per gap)
+                        with self.timed("shape after gap"):
+                            alt = self.shape_candidate(xyz, marker_pts, t, every_s=0.0)  # (once per gap)
                         if alt is not None and fits_better(alt[1], info) and not same_pose(alt[0], step, xyz):
                             step, info, status = alt[0], alt[1], "re-found by shape"
                             stats["relocked"] += 1
                             stats["shape_refinds"] += 1
                     if ok and status == "tracked" and not info["markers_used"] and len(marker_pts) >= 3 \
                             and len(self.marker_map) >= 3:  # markers in view, none of them used: do they agree?
-                        checked = self.marker_check(xyz, marker_pts, step)
+                        with self.timed("marker check"):
+                            checked = self.marker_check(xyz, marker_pts, step)
                         if checked is not None:
                             step, info, ok = checked
                             if ok:
@@ -1001,14 +1058,16 @@ class Scanner:
                     self.motion = step
                     self.motion_s = (t - self.last_t) if (t is not None and self.last_t is not None) else None
                     self.pose = self.pose @ self.motion
-                elif like != "other" and self.relock_due() and self.relock(*self.relock_source(levels, xyz), marker_pts):
+                elif like != "other" and self.relock_due() and self.timed_call("relock", self.relock,
+                                                                                *self.relock_source(levels, xyz), marker_pts):
                     stats["relocked"] += 1
                     status = "relocked"
-                elif like != "other" and self.refind_anywhere(frame, pix, xyz, marker_pts, feat):
+                elif like != "other" and self.timed_call("refind anywhere", self.refind_anywhere, frame, pix, xyz,
+                                                         marker_pts, feat):
                     stats["relocked"] += 1
                     status = "re-found"
                     feat = self.refind_feat
-                elif like != "other" and self.refind_shape(xyz, marker_pts, t):
+                elif like != "other" and self.timed_call("refind shape", self.refind_shape, xyz, marker_pts, t):
                     stats["relocked"] += 1
                     status = "re-found by shape"
                 else:
@@ -1072,7 +1131,8 @@ class Scanner:
                 and (t is None or self.room_t is None or not 0 <= t - self.room_t < ROOM_EVERY_S):
             self.room_t = t
             room = ~(obj | base) & np.all(all_pix % ROOM_GRID_PX == 0, axis=1)  # (neither object nor base)
-            self.check_room(all_xyz[room])
+            with self.timed("room check"):
+                self.check_room(all_xyz[room])
         if self.gpu is not None:  # into the volume the next frame is tracked against: every such frame (cheap)
             self.gpu.fuse(frame, self.labels[index], self.pose)
             self.gpu_fused += 1
@@ -1263,6 +1323,11 @@ class Scanner:
 
     def sync_merges(self):
         """Wait for the merges sent so far, wherever they run (the cloud stays where it is)."""
+        with self.timed("merge wait"):
+            self.sync_merges_now()
+
+    def sync_merges_now(self):
+        """sync_merges' work."""
         if self.merge_proc is not None:
             try:
                 self.merge_proc.sync()
@@ -1884,10 +1949,11 @@ class Scanner:
         from . import session, track
         if self.shape_model is None or self.shape_model[0] != self.stats["merged"]:
             self.sync_merges()
-            model = self.model_points(min_seen=2)
-            if len(model) < 200:
-                return None
-            self.shape_model = (self.stats["merged"], session.shape_features(model))
+            with self.timed("shape model"):
+                model = self.model_points(min_seen=2)
+                if len(model) < 200:
+                    return None
+                self.shape_model = (self.stats["merged"], session.shape_features(model))
         found = session.shape_match(session.shape_features(xyz), self.shape_model[1])
         if found is None:
             return None
@@ -1996,8 +2062,9 @@ class Scanner:
             return False
         if self.model_merged != self.stats["merged"]:
             self.sync_merges()  # the model must not depend on how far background merges have got (replays match)
-            model = self.model_points()  # (a piece just started has next to nothing: no normals, ICP would raise)
-            self.model = self.fuse.levels(model / 1000) if len(model) >= 500 else None
+            with self.timed("relock model"):
+                model = self.model_points()  # (a piece just started has next to nothing: no normals, ICP would raise)
+                self.model = self.fuse.levels(model / 1000) if len(model) >= 500 else None
             self.model_merged = self.stats["merged"]
         if self.model is None:
             return False

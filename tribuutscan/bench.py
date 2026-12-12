@@ -17,6 +17,12 @@ Writes captures/bench/<stamp>-<label>.json.
 as the viewer starts it), handing it each frame set's raw buffers whenever it has fewer than two in
 hand, as the viewer does, but none dropped: the worker's own frame rate, as a simulated camera. Its
 scan is saved and optimised in a temporary directory, then deleted.
+
+--live --paced hands the frames over at their recorded times instead and drops those that come while the
+worker has two in hand (the newest waits, as in the viewer's Feeder): the stalls a live scan has, with the
+gaps between frames it lets through. The recording holds only the frames the live scan took, so the gaps its
+own stalls made are in it too. Reports the gaps between finished frames (over 150 / 300 ms, their seconds),
+the frames dropped, the pieces and the worker's slow frames by cause (cloud.slow_summary).
 """
 import functools
 import json
@@ -159,7 +165,27 @@ def run(directory, frames=None, log=print, tracker="joint"):
     }
 
 
-def live(directory, frames=None, tracker="gpu", log=print):
+def paced_frames(directory, frames=None):
+    """The recording's frame sets read ahead on a thread (disk and zlib out of the pacing), each with its due time
+    (s after the first: its depth stamp)."""
+    import queue
+    out = queue.Queue(maxsize=64)
+
+    def read():
+        t_first = None
+        for i, bufs in enumerate(fr.read_raw(directory)):
+            if frames is not None and i >= frames:
+                break
+            t = bufs.get("t", (0.0, 0.0, 0.0))[2]
+            t_first = t if t_first is None else t_first
+            out.put((t - t_first, bufs))
+        out.put(None)
+    threading.Thread(target=read, daemon=True).start()
+    while (item := out.get()) is not None:
+        yield item
+
+
+def live(directory, frames=None, tracker="gpu", log=print, paced=False):
     """Frames per second of the live scan worker on a recording (see --live); returns the report."""
     import multiprocessing
     import queue
@@ -170,20 +196,26 @@ def live(directory, frames=None, tracker="gpu", log=print):
     commands, replies = ctx.Queue(), ctx.Queue()
     proc = ctx.Process(target=livescan.run, args=(commands, replies, 0), daemon=True)  # any free port
     proc.start()
-    messages, done, tracked = [], 0, 0
+    messages, done, tracked, finished, pieces = [], 0, 0, [], 1
 
-    def reply():
-        nonlocal done, tracked
+    def reply(timeout=None):
+        nonlocal done, tracked, pieces
+        waited = 0.0
         while True:
             try:
-                kind, *rest = replies.get(timeout=5)
+                kind, *rest = replies.get(timeout=5 if timeout is None else timeout)
                 break
             except queue.Empty:
+                if timeout is not None:
+                    return None, None
                 if not proc.is_alive():
                     raise RuntimeError("the live worker died (its traceback is above)")
         if kind == "frame_done":
             done += 1
+            finished.append(time.perf_counter())
             tracked += bool(rest[3]) if len(rest) > 3 else 0
+            if len(rest) > 4 and isinstance(rest[4], dict):
+                pieces = rest[4].get("piece", pieces)
         elif kind == "log":
             messages.append(rest[0])
         return kind, rest
@@ -193,17 +225,42 @@ def live(directory, frames=None, tracker="gpu", log=print):
     BENCH.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="live-", dir=BENCH))
     try:
-        source, sent, t0 = fr.read_raw(directory), 0, None
-        for bufs in source:
-            if t0 is None:  # the recording's depth mode is known once its first set is read
-                commands.put(("start", "small", tmp / "scan", False, None, calib.CAMERA.mode, True, tracker))
-                t0 = time.perf_counter()
-            while sent - done >= 2:
-                reply()
-            commands.put(("frame", bufs["color"], None, bufs["depth"], bufs["bytesperline"], bufs.get("t", (0.0, 0.0, 0.0))))
-            sent += 1
-            if frames is not None and sent >= frames:
-                break
+        sent, dropped, t0 = 0, 0, None
+        send = lambda b: commands.put(("frame", b["color"], None, b["depth"], b["bytesperline"],
+                                       b.get("t", (0.0, 0.0, 0.0))))
+        if not paced:
+            for bufs in fr.read_raw(directory):
+                if t0 is None:  # the recording's depth mode is known once its first set is read
+                    commands.put(("start", "small", tmp / "scan", False, None, calib.CAMERA.mode, True, tracker))
+                    t0 = time.perf_counter()
+                while sent - done >= 2:
+                    reply()
+                send(bufs)
+                sent += 1
+                if frames is not None and sent >= frames:
+                    break
+        else:  # at the recorded times; one waiting at most (the newest), the rest dropped as the camera's are
+            source, pending, nxt = paced_frames(directory, frames), None, None
+            nxt = next(source, None)
+            while nxt is not None or pending is not None:
+                if t0 is None:  # the viewer's countdown first (COUNTDOWN_S): the worker warms up meanwhile
+                    commands.put(("prepare", calib.CAMERA.mode))
+                    t_end = time.perf_counter() + 3.0
+                    while time.perf_counter() < t_end:
+                        reply(timeout=max(t_end - time.perf_counter(), 0.001))
+                    commands.put(("start", "small", tmp / "scan", False, None, calib.CAMERA.mode, True, tracker))
+                    t0 = time.perf_counter()
+                now = time.perf_counter() - t0
+                while nxt is not None and nxt[0] <= now:
+                    dropped += pending is not None
+                    pending, nxt = nxt[1], next(source, None)
+                if pending is not None and sent - done < 2:
+                    send(pending)
+                    sent, pending = sent + 1, None
+                    continue
+                wait = (nxt[0] - now) if nxt is not None else 5.0
+                if sent - done >= 2 or pending is None:
+                    reply(timeout=max(wait, 0.001))
         while done < sent:
             reply()
         elapsed = time.perf_counter() - t0
@@ -218,6 +275,11 @@ def live(directory, frames=None, tracker="gpu", log=print):
                   "fps": round(sent / elapsed, 2), "ms_per_frame": round(1000 * elapsed / max(sent, 1), 1),
                   "save_s": round(t_saved - t1, 1), "optimise_s": round(time.perf_counter() - t_saved, 1),
                   "optimised": rest[0], "worker_log": messages, "machine": machine()}
+        gaps = np.diff(finished) if len(finished) > 1 else np.zeros(0)
+        report.update({"paced": paced, "dropped": dropped, "pieces": pieces,
+                       "gaps_over_150ms": int((gaps > 0.15).sum()), "gaps_over_300ms": int((gaps > 0.3).sum()),
+                       "gap_s_over_150ms": round(float(gaps[gaps > 0.15].sum()), 1),
+                       "longest_gap_ms": round(float(gaps.max() * 1000), 0) if len(gaps) else 0})
     finally:
         commands.put(("quit",))
         proc.join(timeout=30)
@@ -254,10 +316,10 @@ def main():
         directory = dataset_path("markers")
     frames = int(opt("--frames")) if opt("--frames") else None
     if "--live" in args:
-        report = live(directory, frames, opt("--tracker", "gpu"))
+        report = live(directory, frames, opt("--tracker", "gpu"), paced="--paced" in args)
         print(json.dumps({k: v for k, v in report.items() if k != "machine"}, indent=1))
         BENCH.mkdir(parents=True, exist_ok=True)
-        out = BENCH / f"{time.strftime('%Y%m%d-%H%M%S')}-live-{report['tracker']}.json"
+        out = BENCH / f"{time.strftime('%Y%m%d-%H%M%S')}-live{'-paced' if report['paced'] else ''}-{report['tracker']}.json"
         out.write_text(json.dumps(report, indent=2))
         print(f"-> {out}")
         return

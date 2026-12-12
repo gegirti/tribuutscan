@@ -71,6 +71,13 @@ DATASETS = {  # name: (path or glob under captures/, notes, scan mode)
     "speaker": ("20261208-134540-scan/*-rec", "a loudspeaker driver (2026-12-08), magnet up on the white platform, "
                 "hand-held round and over it at close range, 1241 frames; its black basket gives depth on ~59% of "
                 "its pixels, and its 4 mounting holes look like markers (white platform through black metal)", "still"),
+    "stand": ("20261212-105432-scan/*-rec", "a grey velvet necklace stand (~17 x 23 x 10 cm) on the ChArUco board on the "
+              "white platform, turned slowly about 1.5 times, the scanner standing nearly level at ~35-40 cm, long "
+              "range; no base (board and platform edge-on); the background seen through its neck notch looked like a "
+              "marker (fixed f96f1ce). Live: 14.4 fps, 33 stalls over 150 ms (13 s), lost at 1037, 2 pieces", "still"),
+    "stand1211": ("20261211-203159-scan/*-rec", "the same stand the day before, the scanner lowered step by step while "
+                  "the platform turned; the edge-on view slid ~13 degrees. Live (before the white check, 7479c07): "
+                  "12 fps, lost at 272, 2 pieces", "still"),
 }
 GAPS = {  # name: (dataset, frames left out): a stretch skipped as if tracking had been lost while the scanner moved
     "markersgap": ("markers", range(250, 330)),
@@ -253,6 +260,7 @@ def _run(name, tracker, preset, live_markers, optimise_after, mesh=False):
         "object_turns": scanner.object_turns, "room_votes": dict(scanner.room_votes),
         "shape_refinds": scanner.stats.get("shape_refinds", 0),
         "taken_back": scanner.stats.get("taken_back", 0),
+        "slow": scanner.stats.get("slow", {"frames": 0, "s": 0.0, "by": {}}),  # frames over cloud.SLOW_S, by cause
         "feature_starts": scanner.feature_starts,
         "double_surface_ratio": round(metrics.double_surface_ratio(xyz, normals), 4),
         "marker_scatter": metrics.marker_scatter(sightings),
@@ -325,7 +333,7 @@ def show(results, against=None):
             ("mesh.tracked.covered_1mm", "mesh cov"), ("mesh.closed.median", "closed mm"),
             ("mesh.closed.covered_1mm", "closed cov"),
             ("optimise.loops_kept", "loops"), ("optimise.largest_correction_mm", "corr mm"), ("optimise.largest_correction_at_object_mm", "corr obj"), ("region_mm", "region mm"),
-            ("ms_per_frame", "ms")]
+            ("ms_per_frame", "ms"), ("slow.frames", "slow"), ("slow.s", "slow s")]
     print(f"{'dataset':9s} " + " ".join(f"{h:>14s}" for _, h in cols))
     for r in results:
         o = old.get(r["dataset"])

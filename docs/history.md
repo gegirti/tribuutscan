@@ -1595,3 +1595,16 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
   speaker 714 -> 140 tracked (before: 14 jumps of 15-55 mm, 20% doubled; after: lost early, piece 2 left out:
   unusable both ways), devclicks 669 -> 886 tracked, joined 3 -> 4 of 10 -> 9 pieces, but doubled 0.4 -> 2.2% and
   jumps 1 -> 3.
+- STALL PLAN, PHASE 1: MEASURING STALLS (2026-12-12; plan ~/.claude/plans/binary-dancing-flask.md, approved the
+  same day: the piece clock, recovery off the frame, a platform with no base). `Scanner.feed` now times its parts
+  (`timed`: track, orb guess, relock + relock model, refind anywhere, refind shape, shape after gap + shape model,
+  marker check, room check, merge wait; "rest" the untimed) and counts frames over SLOW_S 150 ms in stats["slow"];
+  the worker logs `slow_summary` at Stop, evaluate shows "slow" / "slow s". `bench --live --paced` hands a
+  recording's frames to the live worker at their recorded times after a 3 s "prepare" (the countdown), dropping
+  those that come while it has two in hand (the newest waits); it reports gaps between finished frames, frames
+  dropped and pieces. New datasets: stand (20261212-105432) and stand1211 (20261211-203159).
+  First paced run, stand, at f96f1ce + timing: 1754 frames finished, 120 dropped, 13.5 fps, 1 piece, 0 lost;
+  worker frames over 150 ms: 28, 8.3 s (shape model 2.7 s in 9 builds, track 2.3 s, shape after gap 1.9 s in 11,
+  rest 1.2 s); gaps between finished frames over 150 ms: 57, 20.3 s, longest 1.58 s. The recording holds only the
+  frames the live scan took, so its own 33 gaps over 150 ms (13.2 s) are in every replay of it, and each gap over
+  GAP_S starts the shape check again: replays overstate the gaps, the worker's slow frames are the measure.
