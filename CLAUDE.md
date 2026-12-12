@@ -325,8 +325,10 @@ python3 -m tribuutscan.view3d captures/<stamp>-scan    # browser 3D view at http
                                             # synthetic scan, ground truth poses + true_surface.ply
 .venv/bin/python -m tribuutscan.bench [rec] [--frames N] [--tracker gpu] [--label x] [--against captures/bench/<run>.json]
                                             # per-stage timing table (warm, disk apart) -> captures/bench/
-.venv/bin/python -m tribuutscan.bench --live [rec] [--frames N] [--tracker gpu|joint]
-                                            # the live worker's fps on a recording (simulated camera)
+.venv/bin/python -m tribuutscan.bench --live [rec] [--frames N] [--tracker gpu|joint] [--paced]
+                                            # the live worker's fps on a recording (simulated camera;
+                                            # --paced: frames at their recorded times, dropped while the
+                                            # worker has two: stalls, gaps, pieces)
 .venv/bin/python -m tribuutscan.fusion captures/<stamp>-scan [--all] [--min-weight 4] [--force] [--open] [--force-cpu]
                                             # fuse a scan's keyframes -> mesh.ply (m, scanned surface) +
                                             # mesh.stl (mm, closed solid: solid.py; --open: as scanned)
@@ -467,6 +469,13 @@ One frame (`cloud.Scanner.feed`, GPU tracker):
    - `refind_shape`: FPFH + RANSAC against the object so far, at most every 0.25 s, refusing edge-on
      views.
 
+   On the GPU tracker a lost frame runs relock or the shape search by turns (`relock_turn`), and both use models
+   built off the frame (stall plan phase 3, 2026-12-12): every RECOVERY_MODEL_MERGES 8 merges `ask_models` has the
+   merge process snapshot the cloud and a builder process of its own build relock's levels and the FPFH features
+   (Open3D holds the GIL); a frame takes the newest asked RECOVERY_MODEL_LAG 10 frames or more before it, so
+   replays pick what live picked. Before one is due they are built on the frame. The CPU tracker builds on the frame
+   (its relock with older models doubled stand1211).
+
    After a pose found anywhere, REFIND_HOLD frames must track before merging resumes; on the GPU tracker a frame
    lost before then takes that pose back (`take_back`: pose, motion, look, scene votes, marker map and ORB
    reference as they were before the re-find, its frames "taken back"), so later recoveries are not measured from
@@ -475,7 +484,7 @@ One frame (`cloud.Scanner.feed`, GPU tracker):
    object's colours instead of the region's core when the colour model can tell them (`colour.py`:
    U/V histograms of object vs the rest of the view, learned at keyframes; silent when they overlap,
    Bhattacharyya > 0.6, so depth alone decides as before).
-   **Pieces.** After PIECE_AFTER_S 1 s of lost frames whose piece may be the object ("object" or "unsure"; an
+   **Pieces.** After PIECE_AFTER_S 1 s and PIECE_MIN_TRIES 8 lost frames whose piece may be the object ("object" or "unsure"; an
    "other" frame, one with too little depth, or an "unsure" one whose piece lies further than LOOK_NEAR from the
    object's distance (BEYOND: the shelf, the hands behind) starts the clock again), with every recovery failing, the scan
    goes on in a new piece (`start_piece`): pose chain, scene, marker map, live cloud and tracking volume start
@@ -600,7 +609,8 @@ Invariants:
 
   `--against` shows before -> after.
 - **`bench.py`** gives a per-stage table, and `bench --live` the real worker's fps on a recording (frames
-  as the scanner sends them).
+  as the scanner sends them). `--paced` is the measure for stalls; a recording holds its own live stalls' gaps,
+  so the worker's slow frames (stats["slow"], evaluate's "slow" / "slow s", logged at Stop) are the number.
 - **`compare.py`** scores a cloud or mesh against Creality's mesh of the marker part. Use 12 seeds, and
   reuse a transform for clouds that share tracking.
 - **Reference runs** (2026-11-12, `--optimise`, all 16): captures/eval/20261112-093430-tb2-gpu and

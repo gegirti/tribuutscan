@@ -183,3 +183,43 @@ def test_live_frames_with_their_depth_packed_track_as_decoded_ones():
                 assert [k[0] for k in ref.keyframes] == [k[0] for k in sc.keyframes]
     finally:
         calib.use(before)
+
+
+def test_recovery_models_come_the_same_from_the_merge_process_and_the_thread():
+    """The recovery models (relock's levels, the shape search's features) asked for every RECOVERY_MODEL_MERGES
+    merges are built beside the scan; a frame takes the newest asked for RECOVERY_MODEL_LAG frames before it. The
+    merge process and the thread build the same numbers, so a replay picks what live picked."""
+    try:
+        from tribuutscan import synth
+    except ImportError:  # needs Open3D (.venv)
+        return
+    import tempfile
+    from pathlib import Path
+    from tribuutscan import calib
+    from tribuutscan import frames as fr
+    before = calib.CAMERA.spec
+    calib.use(calib.ESTIMATES)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = Path(tmp) / "t-rec"
+            synth.generate(rec, n_frames=24)
+            frames = list(fr.read_recording(rec, yuyv=True))
+            got = []
+            for process in (False, True):
+                sc = cl.Scanner(log=lambda *a: None, track_with="gpu", merge_min_s=0.0, merge_process=process)
+                for i, frame in enumerate(frames):
+                    sc.feed(frame, i)
+                asked = [e["index"] for e in sc.models]
+                assert len(asked) >= 2, asked
+                sc.frame_index = asked[-1] + cl.RECOVERY_MODEL_LAG - 1  # the last one is too new for this frame
+                relock, cached = sc.recovery_model("relock")
+                assert cached and [e for e in sc.models if e["objects"] is not None][0]["index"] == asked[-2]
+                shape, _ = sc.recovery_model("shape")
+                got.append(([np.asarray(c.points) for c in relock], np.asarray(shape[1].data)))
+                sc.flush()
+                sc.close()
+            (lv_t, f_t), (lv_p, f_p) = got
+            assert len(lv_t) == len(lv_p) and all(np.array_equal(a, b) for a, b in zip(lv_t, lv_p))
+            assert np.array_equal(f_t, f_p) and f_t.shape[1] >= 200
+    finally:
+        calib.use(before)

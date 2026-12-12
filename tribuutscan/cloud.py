@@ -83,6 +83,8 @@ PIECE_AFTER_S = 1.0  # lost this long (frame time, frames with depth) with every
 # in a new piece: a pose chain, scene and tracking volume of its own, joined to the others after Stop
 # (join_pieces). Lost frames were thrown away before (2026-11-05: a lost stretch of the 11-02 17:07 hand scan,
 # replayed as a fresh start, tracked 34 of its 35 frames)
+ONE_COSTLY_TRY = True  # a lost frame tries relock or refind_shape, by turns (relock_turn): with both and refind_anywhere
+# a lost frame took up to ~1 s on the stand (2026-12-12), and every one that slow lets the scanner move further
 PIECE_MIN_TRIES = 8  # ...and only once this many lost frames have tried to recover in it (lost_long): live, a stall
 # lets few frames through, and on 2026-12-12 the stand's scan went on in a new piece after 3 lost frames in 1.1 s
 # (gaps of 0.3, 1.1 and 0.5 s), a piece that never joined. At 10-15 fps 1 s holds 10-15 frames: unchanged there
@@ -137,6 +139,11 @@ ODD_MARKERS, PINNED = 2, 4.0  # a solve failed only by this many markers, on a s
 # "marker" on the board's pattern; 2-3% of the frames that used a marker with 13 fps, 6-16% at 18-19 fps)
 SLOW_S = 0.15  # a frame that takes this long counts in stats["slow"], its time split by cause (Scanner.timed): the
 # live necklace stand scan of 2026-12-12 had 33 frame gaps over 150 ms, 13 s of 130, every one at a loss
+RECOVERY_MODEL_MERGES, RECOVERY_MODEL_LAG, RECOVERY_MODELS_KEPT = 8, 10, 3  # relock's levels and the shape search's
+# features of the cloud so far are asked for every this many merges (~2 s of tracking), built beside the scan
+# (ask_models: the merge process, or a thread), and a frame takes the newest asked for at least this many frames
+# before it (recovery_model; waiting for it only if not done, so a replay picks the same one as live). Built on the
+# frame that needed them, they took 0.25-0.75 s each time the cloud had grown (the stand, 2026-12-12)
 MODEL_EVERY = 5  # the CPU tracker's model: its levels are rebuilt after this many merges
 LABEL_STEP = 8  # per-frame labels (and the viewer's object mask) at 1/8 of the frame size (160 x 100)
 BIAS = 1 << 20  # voxel coordinates are packed into one int64 key, 21 bits each
@@ -592,6 +599,57 @@ def write_poses(path, poses):
             f.write(f"{i} " + " ".join(f"{v:.6f}" for v in p.ravel()) + "\n")
 
 
+def model_snapshot(cloud, plane):
+    """What the recovery models are built from (build_recovery_models): a VoxelCloud's points (mm, float32: the
+    least to copy where merging waits), how often each was seen, and the base `plane` (n, c) or None."""
+    xyz, _, seen = cloud.points(1)
+    return xyz.astype(np.float32), seen.astype(np.int32), plane
+
+
+def build_recovery_models(snapshot):
+    """relock's ICP levels (of the points seen once or more, 500 at least) and refind_shape's FPFH features (of
+    those seen twice or more, 200 at least) of a model_snapshot, both above its plane by OBJECT_ABOVE_MM
+    (model_points' rule), as plain arrays (they cross processes)."""
+    from . import fuse, session
+    xyz, seen, plane = snapshot
+    xyz = xyz.astype(np.float64)
+    if plane is not None:
+        above = xyz @ np.asarray(plane[0], np.float64) + plane[1] > OBJECT_ABOVE_MM
+        xyz, seen = xyz[above], seen[above]
+    xyz1, xyz2 = xyz, xyz[seen >= 2]
+    relock = None
+    if len(xyz1) >= 500:
+        relock = [(np.asarray(c.points), np.asarray(c.normals)) for c in fuse.levels(xyz1 / 1000)]
+    shape = None
+    if len(xyz2) >= 200:
+        cloud, feature = session.shape_features(xyz2)
+        shape = (np.asarray(cloud.points), np.asarray(cloud.normals), np.asarray(feature.data))
+    return {"relock": relock, "shape": shape}
+
+
+def warm_models():
+    """Import what build_recovery_models needs (Open3D), so the first build does not wait for it."""
+    from . import fuse, session  # noqa: F401
+
+
+def recovery_objects(models):
+    """build_recovery_models' arrays as the Open3D objects relock and shape_match take (the same numbers)."""
+    import open3d as o3d
+
+    def cloud(points, normals):
+        out = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points))
+        out.normals = o3d.utility.Vector3dVector(normals)
+        return out
+    shape = None
+    if models["shape"] is not None:
+        points, normals, data = models["shape"]
+        feature = o3d.pipelines.registration.Feature()
+        feature.data = data
+        shape = (cloud(points, normals), feature)
+    return {"relock": None if models["relock"] is None else [cloud(p, n) for p, n in models["relock"]],
+            "shape": shape}
+
+
 def slow_summary(stats):
     """One line on a scan's slow frames (stats["slow"], Scanner.feed): how many, their seconds, the causes by time."""
     slow = stats.get("slow")
@@ -809,6 +867,8 @@ class Scanner:
         import threading
         self.cloud_lock = threading.Lock()
         self.merger = concurrent.futures.ThreadPoolExecutor(1)  # merging beside tracking (or in merge_proc)
+        self.model_pool = concurrent.futures.ThreadPoolExecutor(1)  # recovery models built beside both (thread path)
+        self.models, self.models_at, self.frame_index = [], 0, 0  # asked-for recovery models (ask_models), when
         self.pending = []
         self.merge_proc, self.orb_slot = None, None  # merger.MergeProcess (merge_process); the keyframe ORB it owes
         if merge_process:  # the merges (and the keyframes' ORB) in a process of their own: not taken off tracking
@@ -913,6 +973,7 @@ class Scanner:
         """feed's work."""
         stats, fuse = self.stats, self.fuse
         index = stats["frames"] if index is None else index
+        self.frame_index = index
         stats["frames"] += 1
         self.last_view, self.view_codes = None, None
         if self.merge_proc is not None:
@@ -1062,7 +1123,7 @@ class Scanner:
                     self.motion = step
                     self.motion_s = (t - self.last_t) if (t is not None and self.last_t is not None) else None
                     self.pose = self.pose @ self.motion
-                elif like != "other" and self.relock_due() and self.timed_call("relock", self.relock,
+                elif like != "other" and self.relock_turn() and self.timed_call("relock", self.relock,
                                                                                 *self.relock_source(levels, xyz), marker_pts):
                     stats["relocked"] += 1
                     status = "relocked"
@@ -1071,7 +1132,8 @@ class Scanner:
                     stats["relocked"] += 1
                     status = "re-found"
                     feat = self.refind_feat
-                elif like != "other" and self.timed_call("refind shape", self.refind_shape, xyz, marker_pts, t):
+                elif like != "other" and not self.relock_turn() and self.timed_call("refind shape", self.refind_shape,
+                                                                                    xyz, marker_pts, t):
                     stats["relocked"] += 1
                     status = "re-found by shape"
                 else:
@@ -1165,7 +1227,58 @@ class Scanner:
             self.merge_proc.submit(*job, orb_job)
         else:  # merging runs beside tracking the next frame (numpy and Open3D release the GIL)
             self.pending.append(self.merger.submit(self.merge, *job))
+        if self.gpu is not None and fuse is not None and stats["merged"] - self.models_at >= RECOVERY_MODEL_MERGES:
+            self.ask_models(index)  # (GPU tracker only: the CPU tracker's relock has no solve to refuse what an older
+            # model puts wrong: on stand1211 its doubled surface went 1.8 -> 39%, devclicks' 2.2 -> 7.1%)
         return True
+
+    def ask_models(self, index):
+        """Ask for the recovery models of the cloud as of the merges sent so far (RECOVERY_MODEL_MERGES): the merge
+        process takes the cloud's points after them and builds on a thread of its own; without one, the merge
+        thread takes them in the same order and model_pool builds. Either way merging goes on meanwhile."""
+        self.models_at = self.stats["merged"]
+        scene = self.scene
+        plane = None
+        if scene.mode == "still" and scene.plane is not None:
+            plane = (np.asarray(scene.plane[0], np.float64).copy(), float(scene.plane[1]))
+        entry = {"key": (len(self.pieces), int(index)), "index": int(index), "piece": len(self.pieces) - 1,
+                 "future": None, "objects": None}
+        if self.merge_proc is not None:
+            try:
+                self.merge_proc.ask_models(entry["key"], plane)
+            except RuntimeError as e:
+                self.merge_lost(e)
+        if self.merge_proc is None:
+            def snapshot():
+                with self.cloud_lock:
+                    return model_snapshot(self.cloud, plane)
+            taken = self.merger.submit(snapshot)
+            entry["future"] = self.model_pool.submit(lambda: build_recovery_models(taken.result()))
+        self.models = self.models[-(RECOVERY_MODELS_KEPT - 1):] + [entry]
+
+    def recovery_model(self, kind):
+        """("relock" levels or "shape" features, True) of the newest recovery models asked for in this piece at
+        least RECOVERY_MODEL_LAG frames before this one (waiting for them if not done), or (None, False): none yet,
+        build them now."""
+        piece = len(self.pieces) - 1
+        ready = [e for e in self.models if e["piece"] == piece and e["index"] <= self.frame_index - RECOVERY_MODEL_LAG]
+        if not ready:
+            return None, False
+        entry = ready[-1]
+        if entry["objects"] is None:
+            with self.timed("model wait"):
+                if entry["future"] is not None:
+                    models = entry["future"].result()
+                elif self.merge_proc is not None:
+                    try:
+                        models = self.merge_proc.models_result(entry["key"])
+                    except RuntimeError as e:
+                        self.merge_lost(e)
+                        return None, False
+                else:  # (asked of a merge process that has gone since)
+                    return None, False
+            entry["objects"] = recovery_objects(models)
+        return entry["objects"][kind], True
 
     def add_source(self, rec, first_index):
         """Frames from `rec` (a Recorder directory) are fed from scanner index `first_index` on."""
@@ -1954,14 +2067,19 @@ class Scanner:
             return None
         self.shape_t = t
         from . import session, track
-        if self.shape_model is None or self.shape_model[0] != self.stats["merged"]:
-            self.sync_merges()
-            with self.timed("shape model"):
-                model = self.model_points(min_seen=2)
-                if len(model) < 200:
-                    return None
-                self.shape_model = (self.stats["merged"], session.shape_features(model))
-        found = session.shape_match(session.shape_features(xyz), self.shape_model[1])
+        model, cached = self.recovery_model("shape")
+        if not cached:  # (none asked for long enough ago: the first seconds of a piece)
+            if self.shape_model is None or self.shape_model[0] != self.stats["merged"]:
+                self.sync_merges()
+                with self.timed("shape model"):
+                    points = self.model_points(min_seen=2)
+                    if len(points) < 200:
+                        return None
+                    self.shape_model = (self.stats["merged"], session.shape_features(points))
+            model = self.shape_model[1]
+        if model is None:
+            return None
+        found = session.shape_match(session.shape_features(xyz), model)
         if found is None:
             return None
         step, info = self.gpu_step(xyz, marker_pts, np.linalg.inv(self.pose) @ found)
@@ -2047,6 +2165,14 @@ class Scanner:
         synthetic plate turned edge-on, its pieces of a few points "other", were the ones 11 mm off.)"""
         return not self.away_frames
 
+    def relock_turn(self):
+        """Does this lost frame try relock (relock_due)? On the GPU tracker relock and refind_shape take turns while
+        relock is due (ONE_COSTLY_TRY: relock on the 1st, 3rd, ... lost frame, the shape search between), so a lost
+        frame pays for one of them; refind_anywhere's ORB runs on every one. The CPU tracker has no shape search."""
+        if not self.relock_due():
+            return False
+        return not (ONE_COSTLY_TRY and self.track_with == "gpu") or self.lost_run % 2 == 0
+
     def step_due(self):
         """Is the CPU tracker's own step (track.solve from the last pose and the motion guess) worth trying: not once
         this loss has shown AWAY_FRAMES frames of something else (the scanner looked away). That step accepts at
@@ -2067,15 +2193,18 @@ class Scanner:
         """
         if not self.stats["merged"]:
             return False
-        if self.model_merged != self.stats["merged"]:
-            self.sync_merges()  # the model must not depend on how far background merges have got (replays match)
-            with self.timed("relock model"):
-                model = self.model_points()  # (a piece just started has next to nothing: no normals, ICP would raise)
-                self.model = self.fuse.levels(model / 1000) if len(model) >= 500 else None
-            self.model_merged = self.stats["merged"]
-        if self.model is None:
+        model, cached = self.recovery_model("relock")
+        if not cached:  # (none asked for long enough ago: the first seconds of a piece)
+            if self.model_merged != self.stats["merged"]:
+                self.sync_merges()  # the model must not depend on how far background merges have got (replays match)
+                with self.timed("relock model"):
+                    model = self.model_points()  # (a piece just started has next to nothing: no normals, ICP raises)
+                    self.model = self.fuse.levels(model / 1000) if len(model) >= 500 else None
+                self.model_merged = self.stats["merged"]
+            model = self.model
+        if model is None:
             return False
-        result = self.fuse.icp(levels, self.model, self.pose)
+        result = self.fuse.icp(levels, model, self.pose)
         if result.fitness < RELOCK_FITNESS:
             return False
         found = result.transformation

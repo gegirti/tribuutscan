@@ -1616,3 +1616,29 @@ cubes on the GPU; the CPU keeps the 6x6 solve, markers, base votes, pose graph, 
   hold 10-15 frames a second. SPEAKER UNDER LOAD: the baseline and this run, each beside three other evaluations,
   tracked 33 of speaker's 1241 frames; the same commit alone tracks 1196 (this morning 1201). Replays are meant
   not to depend on timing; under way.
+- STALL PLAN, PHASE 3: RECOVERY OFF THE FRAME (2026-12-12). relock's ICP levels and the shape search's FPFH features
+  were built on the frame that needed them, whenever the cloud had grown (0.25-0.75 s each; the after-gap shape
+  check rebuilt them too, and its own stall made the next gap). Now, on the GPU tracker, every RECOVERY_MODEL_MERGES 8
+  merges `ask_models` asks for both: the merge process takes the cloud's points (float32, one copy) in order with
+  the merges and a builder process of its own builds them (Open3D keeps the GIL through normals and FPFH: on a thread
+  in the merge process it held the merges up, bench --live on the hand 16.8 -> 15.6 fps); without a merge process
+  the merge thread takes the points and a thread builds. A frame uses the newest asked for RECOVERY_MODEL_LAG 10
+  frames or more before it (`recovery_model`, waiting only if it is not done), so a replay picks what live picked;
+  the merge process and the thread build the same numbers (test_merger). Before any is due (a piece's first
+  seconds) they are built on the frame as before. And a lost frame tries relock or the shape search, by turns
+  (`relock_turn`, ONE_COSTLY_TRY), with refind_anywhere's ORB on every one. The CPU tracker keeps building its
+  relock model on the frame: with the older models its relock (no solve to refuse a wrong pose) doubled stand1211's
+  surface (1.8 -> 39%) and devclicks' (2.2 -> 7.1%); kept on the frame, its numbers equal phase 2's
+  (captures/eval/20261212-180757-p3c-cpu against -p2-cpu, eight datasets; devclicks doubled 2.25 -> 2.15%).
+  bench --live --paced, phase 2 -> 3 (back to back, quiet machine): stand: worker frames over 150 ms 10 / 3.7 s ->
+  9 / 1.8 s, dropped 37 -> 14, longest gap 1.46 -> 1.28 s, Optimise at the object 12.3 -> 1.7 mm; stand1211: 41 /
+  17.1 s -> 15 / 3.3 s, dropped 110 -> 5, tracked 703 -> 838, longest gap 2.44 -> 1.08 s, Optimise 87 -> 38 mm.
+  bench --live on the hand (frames as fast as the worker takes them), two runs each: 16.5 / 17.1 -> 16.1 / 16.5
+  fps; the merge process falls behind there (frames 49 and 438 wait 0.6 / 2.2 s for a keyframe's ORB on phase 2,
+  1.0 / 3.7 s with the models built in the merge process's thread), which the paced runs do not show.
+  Evaluate GPU, all 19 (captures/eval/20261212-*-p3b-gpu against -151922-p1base-gpu): stand1211 2 -> 1 piece, 788 ->
+  843 tracked, doubled 12.1 -> 0.9%; devplatform 1368 -> 1364 tracked; correction at the object devaway 0.28 -> 0.41
+  mm, devclicks 0.66 -> 0.71, markersgap 0.96 -> 1.03, handgap 0.36 -> 0.32; the rest equal (speaker: see below).
+  SPEAKER IS CHAOTIC ON THE GPU: two replays of the same code agree to frame 347, then differ by 1e-7 mm (the GPU's
+  reductions do not always add in the same order) and end at 1164 / 1201 tracked (alone / under CPU load); beside
+  three other evaluations 33. Its GPU numbers cannot tell two versions apart.

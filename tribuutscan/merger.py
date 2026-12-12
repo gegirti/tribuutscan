@@ -10,10 +10,13 @@ Messages in:  ("merge", frame, index, pose, pix, step, orb, depth mode) with orb
               mask pixels); the depth mode is calib.CAMERA's when it was sent (a replay switches to the
               recording's mode only as its frames are read: with the mode of the process's start, long-range
               frames were merged on the close-range law and tracking fell apart after its first loss)
-              | ("points", min_seen) | ("state",) | ("quit",)
+              | ("points", min_seen) | ("models", key, plane) | ("state",) | ("quit",)
 Replies:      ("ready",) once started | ("merged", index, cubes seen MIN_SEEN times, raw points, markers or [],
               orb slot or None, ORB features or None) | ("points", (xyz, rgb, seen)) | ("state", cloud arrays,
-              merged_data)
+              merged_data) | ("models", key, cloud.build_recovery_models arrays): the cloud's points taken in
+              order with the merges, the models built in a process of their own (start_builder): Open3D keeps
+              the GIL while it computes normals and FPFH, and on a thread here it held the merges up (bench
+              --live on the hand: 2.5 s more waiting for merges, 16.8 -> 15.6 fps)
 """
 import multiprocessing
 import queue
@@ -35,6 +38,7 @@ def run(jobs, replies, point_mm, stride, clean, spec, mode):
     cloud, merged, found = cl.VoxelCloud(point_mm), {}, []
     parent = multiprocessing.parent_process()
     replies.put(("ready",))
+    builder = start_builder()
     while True:
         try:
             msg = jobs.get(timeout=2.0)
@@ -63,13 +67,38 @@ def run(jobs, replies, point_mm, stride, clean, spec, mode):
                          None if orb is None else orb[0], feat))
         elif kind == "points":
             replies.put(("points", cloud.points(msg[1])))
+        elif kind == "models":
+            _, key, plane = msg
+            snapshot = cl.model_snapshot(cloud, plane)
+
+            def done(job, key=key):
+                try:
+                    models = job.result()
+                except Exception:  # (the scanner then builds them itself)
+                    models = {"relock": None, "shape": None}
+                replies.put(("models", key, models))
+            builder.submit(cl.build_recovery_models, snapshot).add_done_callback(done)
         elif kind == "reset":  # a new scan piece: its own cloud (the merged frames' points stay for the join)
             cloud = cl.VoxelCloud(point_mm)
         elif kind == "state":
             replies.put(("state", {**{k: getattr(cloud, k) for k in CLOUD_ARRAYS}, "frames": cloud.frames,
                                    "raw_points": cloud.raw_points}, merged))
         elif kind == "quit":
+            builder.shutdown(wait=False, cancel_futures=True)
             return
+
+
+def start_builder():
+    """The recovery models' builder: a process of its own, warmed up (Open3D imported) right away; a thread if no
+    process can be started."""
+    import concurrent.futures
+    from . import cloud as cl
+    try:
+        builder = concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+        builder.submit(cl.warm_models)
+    except Exception:
+        builder = concurrent.futures.ThreadPoolExecutor(1)
+    return builder
 
 
 class MergeProcess:
@@ -94,6 +123,7 @@ class MergeProcess:
             config["daemon"] = was_daemon
         self.on_merged, self.sent, self.done = on_merged, 0, 0
         self.points_cache, self.points_asked = None, False  # latest snapshot (for the 3D page), one asked for
+        self.models = {}  # recovery models come in, by key (ask_models)
         try:  # started for real (imports, the camera) before any merge is sent: else the thread merges
             self.replies.get(timeout=READY_S)
         except queue.Empty:
@@ -131,6 +161,22 @@ class MergeProcess:
                     return reply[1]
             elif reply[0] == "state" and wait_for == "state":
                 return reply[1], reply[2]
+            elif reply[0] == "models":
+                self.models[reply[1]] = reply[2]
+                if wait_for == "models":
+                    return reply[1]
+
+    def ask_models(self, key, plane):
+        """Ask for the recovery models of the cloud after every job sent (models_result fetches them)."""
+        if not self.proc.is_alive():
+            raise RuntimeError(f"the merge process ended (exit code {self.proc.exitcode})")
+        self.jobs.put(("models", key, plane))
+
+    def models_result(self, key):
+        """The recovery models asked for under `key`, waiting for them."""
+        while key not in self.models:
+            self.poll("models", timeout=60.0)
+        return self.models.pop(key)
 
     def reset(self):
         """The cloud starts empty from the next job on (cloud.Scanner.start_piece); merged frames stay."""
